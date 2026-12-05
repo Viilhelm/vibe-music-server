@@ -1,5 +1,6 @@
 package cn.edu.seig.vibemusic.service.impl;
 
+import cn.edu.seig.vibemusic.cache.CacheEvictor;
 import cn.edu.seig.vibemusic.constant.JwtClaimsConstant;
 import cn.edu.seig.vibemusic.constant.MessageConstant;
 import cn.edu.seig.vibemusic.mapper.CommentMapper;
@@ -12,7 +13,6 @@ import cn.edu.seig.vibemusic.util.ThreadLocalUtil;
 import cn.edu.seig.vibemusic.util.TypeConversionUtil;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
@@ -32,6 +32,8 @@ public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> impl
 
     @Autowired
     private CommentMapper commentMapper;
+    @Autowired
+    private CacheEvictor cacheEvictor;
 
     /**
      * 添加歌曲评论
@@ -40,7 +42,6 @@ public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> impl
      * @return Result
      */
     @Override
-    @CacheEvict(cacheNames = "songCache", allEntries = true)
     public Result addSongComment(CommentSongDTO commentSongDTO) {
         Map<String, Object> map = ThreadLocalUtil.get();
         Object userIdObj = map.get(JwtClaimsConstant.USER_ID);
@@ -54,6 +55,9 @@ public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> impl
         if (commentMapper.insert(comment) == 0) {
             return Result.error(MessageConstant.ADD + MessageConstant.FAILED);
         }
+
+        // 评论只出现在所属歌曲的详情里
+        cacheEvictor.songCommentsChanged(commentSongDTO.getSongId());
         return Result.success(MessageConstant.ADD + MessageConstant.SUCCESS);
     }
 
@@ -64,7 +68,6 @@ public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> impl
      * @return Result
      */
     @Override
-    @CacheEvict(cacheNames = "playlistCache", allEntries = true)
     public Result addPlaylistComment(CommentPlaylistDTO commentPlaylistDTO) {
         Map<String, Object> map = ThreadLocalUtil.get();
         Object userIdObj = map.get(JwtClaimsConstant.USER_ID);
@@ -78,6 +81,9 @@ public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> impl
         if (commentMapper.insert(comment) == 0) {
             return Result.error(MessageConstant.ADD + MessageConstant.FAILED);
         }
+
+        // 评论只出现在所属歌单的详情里
+        cacheEvictor.playlistCommentsChanged(commentPlaylistDTO.getPlaylistId());
         return Result.success(MessageConstant.ADD + MessageConstant.SUCCESS);
     }
 
@@ -88,7 +94,6 @@ public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> impl
      * @return Result
      */
     @Override
-    @CacheEvict(cacheNames = {"songCache", "playlistCache"}, allEntries = true)
     public Result likeComment(Long commentId) {
         Comment comment = commentMapper.selectById(commentId);
         if (comment == null) {
@@ -102,6 +107,8 @@ public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> impl
         if (commentMapper.updateById(comment) == 0) {
             return Result.error(MessageConstant.FAILED);
         }
+
+        cacheEvictor.commentChanged(comment);
         return Result.success(MessageConstant.SUCCESS);
     }
 
@@ -112,7 +119,6 @@ public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> impl
      * @return Result
      */
     @Override
-    @CacheEvict(cacheNames = {"songCache", "playlistCache"}, allEntries = true)
     public Result cancelLikeComment(Long commentId) {
         Comment comment = commentMapper.selectById(commentId);
         if (comment == null) {
@@ -126,6 +132,8 @@ public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> impl
         if (commentMapper.updateById(comment) == 0) {
             return Result.error(MessageConstant.FAILED);
         }
+
+        cacheEvictor.commentChanged(comment);
         return Result.success(MessageConstant.SUCCESS);
     }
 
@@ -136,7 +144,6 @@ public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> impl
      * @return Result
      */
     @Override
-    @CacheEvict(cacheNames = {"songCache", "playlistCache"}, allEntries = true)
     public Result deleteComment(Long commentId) {
         Map<String, Object> map = ThreadLocalUtil.get();
         Object userIdObj = map.get(JwtClaimsConstant.USER_ID);
@@ -153,6 +160,8 @@ public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> impl
         if (commentMapper.deleteById(commentId) == 0) {
             return Result.error(MessageConstant.DELETE + MessageConstant.FAILED);
         }
+
+        cacheEvictor.commentChanged(comment);
         return Result.success(MessageConstant.DELETE + MessageConstant.SUCCESS);
     }
 }

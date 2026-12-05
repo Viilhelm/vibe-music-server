@@ -1,5 +1,7 @@
 package cn.edu.seig.vibemusic.service.impl;
 
+import cn.edu.seig.vibemusic.cache.CacheEvictor;
+import cn.edu.seig.vibemusic.cache.CacheNames;
 import cn.edu.seig.vibemusic.cache.MusicCatalogCache;
 import cn.edu.seig.vibemusic.constant.JwtClaimsConstant;
 import cn.edu.seig.vibemusic.constant.MessageConstant;
@@ -26,7 +28,6 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.cache.annotation.CacheConfig;
-import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
 
@@ -45,7 +46,7 @@ import java.util.stream.Collectors;
  * @since 2025-01-09
  */
 @Service
-@CacheConfig(cacheNames = "playlistCache")
+@CacheConfig(cacheNames = CacheNames.PLAYLIST_LIST)
 public class PlaylistServiceImpl extends ServiceImpl<PlaylistMapper, Playlist> implements IPlaylistService {
 
     @Autowired
@@ -58,6 +59,8 @@ public class PlaylistServiceImpl extends ServiceImpl<PlaylistMapper, Playlist> i
     private MusicCatalogCache musicCatalogCache;
     @Autowired
     private FavoriteStatusHelper favoriteStatusHelper;
+    @Autowired
+    private CacheEvictor cacheEvictor;
 
     /**
      * 获取所有歌单
@@ -244,7 +247,6 @@ public class PlaylistServiceImpl extends ServiceImpl<PlaylistMapper, Playlist> i
      * @return 添加结果
      */
     @Override
-    @CacheEvict(cacheNames = "playlistCache", allEntries = true)
     public Result addPlaylist(PlaylistAddDTO playlistAddDTOO) {
         QueryWrapper<Playlist> queryWrapper = new QueryWrapper<>();
         queryWrapper.eq("title", playlistAddDTOO.getTitle());
@@ -256,6 +258,8 @@ public class PlaylistServiceImpl extends ServiceImpl<PlaylistMapper, Playlist> i
         BeanUtils.copyProperties(playlistAddDTOO, playlist);
         playlistMapper.insert(playlist);
 
+        cacheEvictor.playlistAdded();
+
         return Result.success(MessageConstant.ADD + MessageConstant.SUCCESS);
     }
 
@@ -266,7 +270,6 @@ public class PlaylistServiceImpl extends ServiceImpl<PlaylistMapper, Playlist> i
      * @return 更新结果
      */
     @Override
-    @CacheEvict(cacheNames = "playlistCache", allEntries = true)
     public Result updatePlaylist(PlaylistUpdateDTO playlistUpdateDTO) {
         Long playlistId = playlistUpdateDTO.getPlaylistId();
 
@@ -281,6 +284,8 @@ public class PlaylistServiceImpl extends ServiceImpl<PlaylistMapper, Playlist> i
             return Result.error(MessageConstant.UPDATE + MessageConstant.FAILED);
         }
 
+        cacheEvictor.playlistsChanged(cacheEvictor.playlistImpact(List.of(playlistId)));
+
         return Result.success(MessageConstant.UPDATE + MessageConstant.SUCCESS);
     }
 
@@ -292,7 +297,6 @@ public class PlaylistServiceImpl extends ServiceImpl<PlaylistMapper, Playlist> i
      * @return 更新结果
      */
     @Override
-    @CacheEvict(cacheNames = "playlistCache", allEntries = true)
     public Result updatePlaylistCover(Long playlistId, String coverUrl) {
         Playlist playlist = playlistMapper.selectById(playlistId);
         String cover = playlist.getCoverUrl();
@@ -305,6 +309,8 @@ public class PlaylistServiceImpl extends ServiceImpl<PlaylistMapper, Playlist> i
             return Result.error(MessageConstant.UPDATE + MessageConstant.FAILED);
         }
 
+        cacheEvictor.playlistsChanged(cacheEvictor.playlistImpact(List.of(playlistId)));
+
         return Result.success(MessageConstant.UPDATE + MessageConstant.SUCCESS);
     }
 
@@ -315,13 +321,14 @@ public class PlaylistServiceImpl extends ServiceImpl<PlaylistMapper, Playlist> i
      * @return 删除结果
      */
     @Override
-    @CacheEvict(cacheNames = "playlistCache", allEntries = true)
     public Result deletePlaylist(Long playlistId) {
         // 1. 查询歌单信息，获取封面 URL
         Playlist playlist = playlistMapper.selectById(playlistId);
         if (playlist == null) {
             return Result.error(MessageConstant.PLAYLIST + MessageConstant.NOT_FOUND);
         }
+        // 外键级联删除：删库前先查出收藏了这个歌单的用户
+        CacheEvictor.PlaylistImpact impact = cacheEvictor.playlistImpact(List.of(playlistId));
         String coverUrl = playlist.getCoverUrl();
 
         // 2. 先删除 MinIO 里的封面文件
@@ -334,6 +341,8 @@ public class PlaylistServiceImpl extends ServiceImpl<PlaylistMapper, Playlist> i
             return Result.error(MessageConstant.DELETE + MessageConstant.FAILED);
         }
 
+        cacheEvictor.playlistsChanged(impact);
+
         return Result.success(MessageConstant.DELETE + MessageConstant.SUCCESS);
     }
 
@@ -344,8 +353,10 @@ public class PlaylistServiceImpl extends ServiceImpl<PlaylistMapper, Playlist> i
      * @return 删除结果
      */
     @Override
-    @CacheEvict(cacheNames = "playlistCache", allEntries = true)
     public Result deletePlaylists(List<Long> playlistIds) {
+        // 外键级联删除：删库前先查出收藏了这些歌单的用户
+        CacheEvictor.PlaylistImpact impact = cacheEvictor.playlistImpact(playlistIds);
+
         List<Playlist> playlists = playlistMapper.selectBatchIds(playlistIds);
         List<String> coverUrlList = playlists.stream()
                 .map(Playlist::getCoverUrl)
@@ -361,6 +372,8 @@ public class PlaylistServiceImpl extends ServiceImpl<PlaylistMapper, Playlist> i
         if (playlistMapper.deleteBatchIds(playlistIds) == 0) {
             return Result.error(MessageConstant.DELETE + MessageConstant.FAILED);
         }
+
+        cacheEvictor.playlistsChanged(impact);
 
         return Result.success(MessageConstant.DELETE + MessageConstant.SUCCESS);
     }

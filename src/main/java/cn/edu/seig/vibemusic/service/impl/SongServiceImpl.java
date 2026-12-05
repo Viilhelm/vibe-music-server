@@ -1,5 +1,7 @@
 package cn.edu.seig.vibemusic.service.impl;
 
+import cn.edu.seig.vibemusic.cache.CacheEvictor;
+import cn.edu.seig.vibemusic.cache.CacheNames;
 import cn.edu.seig.vibemusic.cache.MusicCatalogCache;
 import cn.edu.seig.vibemusic.constant.JwtClaimsConstant;
 import cn.edu.seig.vibemusic.constant.MessageConstant;
@@ -31,7 +33,6 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.cache.annotation.CacheConfig;
-import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
@@ -50,7 +51,7 @@ import java.util.stream.Collectors;
  * @since 2025-01-09
  */
 @Service
-@CacheConfig(cacheNames = "songCache")
+@CacheConfig(cacheNames = CacheNames.SONG_LIST)
 public class SongServiceImpl extends ServiceImpl<SongMapper, Song> implements ISongService {
 
     @Autowired
@@ -69,6 +70,8 @@ public class SongServiceImpl extends ServiceImpl<SongMapper, Song> implements IS
     private MusicCatalogCache musicCatalogCache;
     @Autowired
     private FavoriteStatusHelper favoriteStatusHelper;
+    @Autowired
+    private CacheEvictor cacheEvictor;
 
     /**
      * 获取所有歌曲
@@ -98,7 +101,7 @@ public class SongServiceImpl extends ServiceImpl<SongMapper, Song> implements IS
      * @return 歌曲列表
      */
     @Override
-    @Cacheable(key = "'adminList:' + #songDTO.pageNum + '-' + #songDTO.pageSize + '-' + #songDTO.songName + '-' + #songDTO.album + '-' + #songDTO.artistId")
+    @Cacheable(key = "'admin:' + #songDTO.pageNum + '-' + #songDTO.pageSize + '-' + #songDTO.songName + '-' + #songDTO.album + '-' + #songDTO.artistId")
     public Result<PageResult<SongAdminVO>> getAllSongsByArtist(SongAndArtistDTO songDTO) {
         // 分页查询
         Page<SongAdminVO> page = new Page<>(songDTO.getPageNum(), songDTO.getPageSize());
@@ -233,7 +236,6 @@ public class SongServiceImpl extends ServiceImpl<SongMapper, Song> implements IS
      * @return 结果
      */
     @Override
-    @CacheEvict(cacheNames = "songCache", allEntries = true)
     public Result addSong(SongAddDTO songAddDTO) {
         Song song = new Song();
         BeanUtils.copyProperties(songAddDTO, song);
@@ -274,6 +276,8 @@ public class SongServiceImpl extends ServiceImpl<SongMapper, Song> implements IS
             }
         }
 
+        cacheEvictor.songAdded(songAddDTO.getArtistId());
+
         return Result.success(MessageConstant.ADD + MessageConstant.SUCCESS);
     }
 
@@ -284,13 +288,16 @@ public class SongServiceImpl extends ServiceImpl<SongMapper, Song> implements IS
      * @return 结果
      */
     @Override
-    @CacheEvict(cacheNames = "songCache", allEntries = true)
     public Result updateSong(SongUpdateDTO songUpdateDTO) {
         // 查询数据库中是否存在该歌曲
         Song songInDB = songMapper.selectById(songUpdateDTO.getSongId());
         if (songInDB == null) {
             return Result.error(MessageConstant.SONG + MessageConstant.NOT_FOUND);
         }
+
+        // 修改前查出这首歌所在的歌单和收藏它的用户；换了歌手时新旧歌手的详情都要失效
+        CacheEvictor.SongImpact impact = cacheEvictor.songImpact(List.of(songUpdateDTO.getSongId()))
+                .withArtist(songUpdateDTO.getArtistId());
 
         // 更新歌曲基本信息
         Song song = new Song();
@@ -321,6 +328,8 @@ public class SongServiceImpl extends ServiceImpl<SongMapper, Song> implements IS
             }
         }
 
+        cacheEvictor.songsChanged(impact);
+
         return Result.success(MessageConstant.UPDATE + MessageConstant.SUCCESS);
     }
 
@@ -332,7 +341,6 @@ public class SongServiceImpl extends ServiceImpl<SongMapper, Song> implements IS
      * @return 更新结果
      */
     @Override
-    @CacheEvict(cacheNames = "songCache", allEntries = true)
     public Result updateSongCover(Long songId, String coverUrl) {
         Song song = songMapper.selectById(songId);
         String cover = song.getCoverUrl();
@@ -345,6 +353,8 @@ public class SongServiceImpl extends ServiceImpl<SongMapper, Song> implements IS
             return Result.error(MessageConstant.UPDATE + MessageConstant.FAILED);
         }
 
+        cacheEvictor.songsChanged(cacheEvictor.songImpact(List.of(songId)));
+
         return Result.success(MessageConstant.UPDATE + MessageConstant.SUCCESS);
     }
 
@@ -356,7 +366,6 @@ public class SongServiceImpl extends ServiceImpl<SongMapper, Song> implements IS
      * @return 更新结果
      */
     @Override
-    @CacheEvict(cacheNames = "songCache", allEntries = true)
     public Result updateSongAudio(Long songId, String audioUrl, String duration) {
         Song song = songMapper.selectById(songId);
         String audio = song.getAudioUrl();
@@ -369,6 +378,8 @@ public class SongServiceImpl extends ServiceImpl<SongMapper, Song> implements IS
             return Result.error(MessageConstant.UPDATE + MessageConstant.FAILED);
         }
 
+        cacheEvictor.songsChanged(cacheEvictor.songImpact(List.of(songId)));
+
         return Result.success(MessageConstant.UPDATE + MessageConstant.SUCCESS);
     }
 
@@ -379,12 +390,15 @@ public class SongServiceImpl extends ServiceImpl<SongMapper, Song> implements IS
      * @return 删除结果
      */
     @Override
-    @CacheEvict(cacheNames = "songCache", allEntries = true)
     public Result deleteSong(Long songId) {
         Song song = songMapper.selectById(songId);
         if (song == null) {
             return Result.error(MessageConstant.SONG + MessageConstant.NOT_FOUND);
         }
+
+        // 外键级联删除：删库前先查出这首歌在哪些歌单里、被谁收藏了，删完就查不到了
+        CacheEvictor.SongImpact impact = cacheEvictor.songImpact(List.of(songId));
+
         String cover = song.getCoverUrl();
         String audio = song.getAudioUrl();
 
@@ -399,6 +413,8 @@ public class SongServiceImpl extends ServiceImpl<SongMapper, Song> implements IS
             return Result.error(MessageConstant.DELETE + MessageConstant.FAILED);
         }
 
+        cacheEvictor.songsChanged(impact);
+
         return Result.success(MessageConstant.DELETE + MessageConstant.SUCCESS);
     }
 
@@ -409,8 +425,10 @@ public class SongServiceImpl extends ServiceImpl<SongMapper, Song> implements IS
      * @return 删除结果
      */
     @Override
-    @CacheEvict(cacheNames = "songCache", allEntries = true)
     public Result deleteSongs(List<Long> songIds) {
+        // 外键级联删除：删库前先查出这些歌在哪些歌单里、被谁收藏了，删完就查不到了
+        CacheEvictor.SongImpact impact = cacheEvictor.songImpact(songIds);
+
         // 1. 查询歌曲信息，获取歌曲封面 URL 列表
         List<Song> songs = songMapper.selectByIds(songIds);
         List<String> coverUrlList = songs.stream()
@@ -434,6 +452,8 @@ public class SongServiceImpl extends ServiceImpl<SongMapper, Song> implements IS
         if (songMapper.deleteByIds(songIds) == 0) {
             return Result.error(MessageConstant.DELETE + MessageConstant.FAILED);
         }
+
+        cacheEvictor.songsChanged(impact);
 
         return Result.success(MessageConstant.DELETE + MessageConstant.SUCCESS);
     }

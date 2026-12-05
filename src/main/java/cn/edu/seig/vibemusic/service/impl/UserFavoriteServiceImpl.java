@@ -1,5 +1,7 @@
 package cn.edu.seig.vibemusic.service.impl;
 
+import cn.edu.seig.vibemusic.cache.CacheEvictor;
+import cn.edu.seig.vibemusic.cache.UserFavoriteListCache;
 import cn.edu.seig.vibemusic.constant.JwtClaimsConstant;
 import cn.edu.seig.vibemusic.constant.MessageConstant;
 import cn.edu.seig.vibemusic.enumeration.LikeStatusEnum;
@@ -23,15 +25,15 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.cache.annotation.CacheConfig;
-import org.springframework.cache.annotation.CacheEvict;
-import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+
+import static cn.edu.seig.vibemusic.cache.UserFavoriteListCache.ListType.PLAYLISTS;
+import static cn.edu.seig.vibemusic.cache.UserFavoriteListCache.ListType.SONGS;
 
 /**
  * <p>
@@ -42,7 +44,6 @@ import java.util.Map;
  * @since 2025-01-09
  */
 @Service
-@CacheConfig(cacheNames = "userFavoriteCache")
 public class UserFavoriteServiceImpl extends ServiceImpl<UserFavoriteMapper, UserFavorite> implements IUserFavoriteService {
 
     @Autowired
@@ -51,6 +52,10 @@ public class UserFavoriteServiceImpl extends ServiceImpl<UserFavoriteMapper, Use
     private SongMapper songMapper;
     @Autowired
     private PlaylistMapper playlistMapper;
+    @Autowired
+    private UserFavoriteListCache userFavoriteListCache;
+    @Autowired
+    private CacheEvictor cacheEvictor;
 
     /**
      * 获取用户收藏的歌曲列表
@@ -59,17 +64,27 @@ public class UserFavoriteServiceImpl extends ServiceImpl<UserFavoriteMapper, Use
      * @return 用户收藏的歌曲列表
      */
     @Override
-    // 收藏列表是用户私有数据，key 必须带上当前用户 ID，否则不同用户会读到同一份缓存
-    @Cacheable(key = "'songs:' + T(cn.edu.seig.vibemusic.util.ThreadLocalUtil).getUserId() + ':' + #songDTO.pageNum + '-' + #songDTO.pageSize + '-' + #songDTO.songName + '-' + #songDTO.artistName + '-' + #songDTO.album")
     public Result<PageResult<SongVO>> getUserFavoriteSongs(SongDTO songDTO) {
-        Map<String, Object> map = ThreadLocalUtil.get();
-        Object userIdObj = map.get(JwtClaimsConstant.USER_ID);
-        Long userId = TypeConversionUtil.toLong(userIdObj);
+        Long userId = ThreadLocalUtil.getUserId();
 
+        // 收藏列表是用户私有数据，按用户分组缓存；该用户收藏 / 取消收藏时只清他自己的
+        String queryKey = songDTO.getPageNum() + "-" + songDTO.getPageSize() + "-" + songDTO.getSongName()
+                + "-" + songDTO.getArtistName() + "-" + songDTO.getAlbum();
+        PageResult<SongVO> cached = userFavoriteListCache.get(SONGS, userId, queryKey);
+        if (cached != null) {
+            return Result.success(cached);
+        }
+
+        PageResult<SongVO> result = queryFavoriteSongs(userId, songDTO);
+        userFavoriteListCache.put(SONGS, userId, queryKey, result);
+        return Result.success(result);
+    }
+
+    private PageResult<SongVO> queryFavoriteSongs(Long userId, SongDTO songDTO) {
         // 获取用户收藏的歌曲 ID 列表
         List<Long> favoriteSongIds = userFavoriteMapper.getUserFavoriteSongIds(userId);
         if (favoriteSongIds.isEmpty()) {
-            return Result.success(new PageResult<>(0L, Collections.emptyList()));
+            return new PageResult<>(0L, Collections.emptyList());
         }
 
         // 分页查询收藏的歌曲，支持模糊查询
@@ -88,7 +103,7 @@ public class UserFavoriteServiceImpl extends ServiceImpl<UserFavoriteMapper, Use
                 .peek(songVO -> songVO.setLikeStatus(LikeStatusEnum.LIKE.getId())) // 设置为已收藏
                 .toList();
 
-        return Result.success(new PageResult<>(songPage.getTotal(), songVOList));
+        return new PageResult<>(songPage.getTotal(), songVOList);
     }
 
     /**
@@ -98,7 +113,6 @@ public class UserFavoriteServiceImpl extends ServiceImpl<UserFavoriteMapper, Use
      * @return 成功或失败
      */
     @Override
-    @CacheEvict(cacheNames = "userFavoriteCache", allEntries = true)
     public Result collectSong(Long songId) {
         Map<String, Object> map = ThreadLocalUtil.get();
         Object userIdObj = map.get(JwtClaimsConstant.USER_ID);
@@ -114,6 +128,8 @@ public class UserFavoriteServiceImpl extends ServiceImpl<UserFavoriteMapper, Use
         userFavorite.setUserId(userId).setType(0).setSongId(songId).setCreateTime(LocalDateTime.now());
         userFavoriteMapper.insert(userFavorite);
 
+        cacheEvictor.favoriteSongsChanged(userId);
+
         return Result.success(MessageConstant.ADD + MessageConstant.SUCCESS);
     }
 
@@ -124,7 +140,6 @@ public class UserFavoriteServiceImpl extends ServiceImpl<UserFavoriteMapper, Use
      * @return 成功或失败
      */
     @Override
-    @CacheEvict(cacheNames = "userFavoriteCache", allEntries = true)
     public Result cancelCollectSong(Long songId) {
         Map<String, Object> map = ThreadLocalUtil.get();
         Object userIdObj = map.get(JwtClaimsConstant.USER_ID);
@@ -136,6 +151,8 @@ public class UserFavoriteServiceImpl extends ServiceImpl<UserFavoriteMapper, Use
             return Result.error(MessageConstant.DELETE + MessageConstant.FAILED);
         }
 
+        cacheEvictor.favoriteSongsChanged(userId);
+
         return Result.success(MessageConstant.DELETE + MessageConstant.SUCCESS);
     }
 
@@ -146,17 +163,27 @@ public class UserFavoriteServiceImpl extends ServiceImpl<UserFavoriteMapper, Use
      * @return 用户收藏的歌单列表
      */
     @Override
-    // 同上，key 必须带上当前用户 ID
-    @Cacheable(key = "'playlists:' + T(cn.edu.seig.vibemusic.util.ThreadLocalUtil).getUserId() + ':' + #playlistDTO.pageNum + '-' + #playlistDTO.pageSize + '-' + #playlistDTO.title + '-' + #playlistDTO.style")
     public Result<PageResult<PlaylistVO>> getUserFavoritePlaylists(PlaylistDTO playlistDTO) {
-        Map<String, Object> map = ThreadLocalUtil.get();
-        Object userIdObj = map.get(JwtClaimsConstant.USER_ID);
-        Long userId = TypeConversionUtil.toLong(userIdObj);
+        Long userId = ThreadLocalUtil.getUserId();
 
+        // 同上，按用户分组缓存
+        String queryKey = playlistDTO.getPageNum() + "-" + playlistDTO.getPageSize() + "-" + playlistDTO.getTitle()
+                + "-" + playlistDTO.getStyle();
+        PageResult<PlaylistVO> cached = userFavoriteListCache.get(PLAYLISTS, userId, queryKey);
+        if (cached != null) {
+            return Result.success(cached);
+        }
+
+        PageResult<PlaylistVO> result = queryFavoritePlaylists(userId, playlistDTO);
+        userFavoriteListCache.put(PLAYLISTS, userId, queryKey, result);
+        return Result.success(result);
+    }
+
+    private PageResult<PlaylistVO> queryFavoritePlaylists(Long userId, PlaylistDTO playlistDTO) {
         // 获取用户收藏的歌单 ID 列表
         List<Long> favoritePlaylistIds = userFavoriteMapper.getUserFavoritePlaylistIds(userId);
         if (favoritePlaylistIds.isEmpty()) {
-            return Result.success(new PageResult<>(0L, Collections.emptyList()));
+            return new PageResult<>(0L, Collections.emptyList());
         }
 
         // 分页查询收藏的歌单，支持模糊查询
@@ -169,7 +196,7 @@ public class UserFavoriteServiceImpl extends ServiceImpl<UserFavoriteMapper, Use
                 playlistDTO.getStyle()
         );
 
-        return Result.success(new PageResult<>(playlistPage.getTotal(), playlistPage.getRecords()));
+        return new PageResult<>(playlistPage.getTotal(), playlistPage.getRecords());
     }
 
     /**
@@ -179,7 +206,6 @@ public class UserFavoriteServiceImpl extends ServiceImpl<UserFavoriteMapper, Use
      * @return 成功或失败
      */
     @Override
-    @CacheEvict(cacheNames = "userFavoriteCache", allEntries = true)
     public Result collectPlaylist(Long playlistId) {
         Map<String, Object> map = ThreadLocalUtil.get();
         Object userIdObj = map.get(JwtClaimsConstant.USER_ID);
@@ -195,6 +221,8 @@ public class UserFavoriteServiceImpl extends ServiceImpl<UserFavoriteMapper, Use
         userFavorite.setUserId(userId).setType(1).setPlaylistId(playlistId).setCreateTime(LocalDateTime.now());
         userFavoriteMapper.insert(userFavorite);
 
+        cacheEvictor.favoritePlaylistsChanged(userId);
+
         return Result.success(MessageConstant.ADD + MessageConstant.SUCCESS);
     }
 
@@ -205,7 +233,6 @@ public class UserFavoriteServiceImpl extends ServiceImpl<UserFavoriteMapper, Use
      * @return 成功或失败
      */
     @Override
-    @CacheEvict(cacheNames = "userFavoriteCache", allEntries = true)
     public Result cancelCollectPlaylist(Long playlistId) {
         Map<String, Object> map = ThreadLocalUtil.get();
         Object userIdObj = map.get(JwtClaimsConstant.USER_ID);
@@ -216,6 +243,8 @@ public class UserFavoriteServiceImpl extends ServiceImpl<UserFavoriteMapper, Use
         if (userFavoriteMapper.delete(queryWrapper) == 0) {
             return Result.error(MessageConstant.DELETE + MessageConstant.FAILED);
         }
+
+        cacheEvictor.favoritePlaylistsChanged(userId);
 
         return Result.success(MessageConstant.DELETE + MessageConstant.SUCCESS);
     }

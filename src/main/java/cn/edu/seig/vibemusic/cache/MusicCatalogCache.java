@@ -23,9 +23,8 @@ import org.springframework.stereotype.Component;
  * <p>
  * 单独成类是因为 {@code @Cacheable} 基于 Spring 代理实现，同一个类里的方法互相调用不会经过缓存。
  * <p>
- * key 都带有前缀（list: / detail:），避免同一个缓存区里不同查询的 key 相互撞上。
- * 缓存名沿用原来的 songCache / artistCache / playlistCache，
- * 所以管理端增删改歌曲、评论等操作上已有的 {@code @CacheEvict} 仍然会清掉这里的数据。
+ * 列表和详情放在不同的缓存区域（见 {@link CacheNames}），失效规则集中在 {@link CacheEvictor}：
+ * 详情按 ID 精确失效，列表在数据变化时整体失效。
  */
 @Component
 public class MusicCatalogCache {
@@ -40,8 +39,8 @@ public class MusicCatalogCache {
     /**
      * 分页查询歌曲列表（不含收藏状态）
      */
-    @Cacheable(cacheNames = "songCache",
-            key = "'list:' + #songDTO.pageNum + '-' + #songDTO.pageSize + '-' + #songDTO.songName + '-' + #songDTO.artistName + '-' + #songDTO.album")
+    @Cacheable(cacheNames = CacheNames.SONG_LIST,
+            key = "'user:' + #songDTO.pageNum + '-' + #songDTO.pageSize + '-' + #songDTO.songName + '-' + #songDTO.artistName + '-' + #songDTO.album")
     public PageResult<SongVO> getSongPage(SongDTO songDTO) {
         Page<SongVO> page = new Page<>(songDTO.getPageNum(), songDTO.getPageSize());
         IPage<SongVO> songPage = songMapper.getSongsWithArtist(page, songDTO.getSongName(), songDTO.getArtistName(), songDTO.getAlbum());
@@ -51,7 +50,7 @@ public class MusicCatalogCache {
     /**
      * 歌曲详情（不含收藏状态），歌曲不存在时返回 null
      */
-    @Cacheable(cacheNames = "songCache", key = "'detail:' + #songId")
+    @Cacheable(cacheNames = CacheNames.SONG_DETAIL, key = "#songId")
     public SongDetailVO getSongDetail(Long songId) {
         return songMapper.getSongDetailById(songId);
     }
@@ -59,7 +58,7 @@ public class MusicCatalogCache {
     /**
      * 歌手详情及其歌曲（不含收藏状态），歌手不存在时返回 null
      */
-    @Cacheable(cacheNames = "artistCache", key = "'detail:' + #artistId")
+    @Cacheable(cacheNames = CacheNames.ARTIST_DETAIL, key = "#artistId")
     public ArtistDetailVO getArtistDetail(Long artistId) {
         return artistMapper.getArtistDetailById(artistId);
     }
@@ -67,7 +66,7 @@ public class MusicCatalogCache {
     /**
      * 歌单详情及其歌曲（不含收藏状态），歌单不存在时返回 null
      */
-    @Cacheable(cacheNames = "playlistCache", key = "'detail:' + #playlistId")
+    @Cacheable(cacheNames = CacheNames.PLAYLIST_DETAIL, key = "#playlistId")
     public PlaylistDetailVO getPlaylistDetail(Long playlistId) {
         return playlistMapper.getPlaylistDetailById(playlistId);
     }

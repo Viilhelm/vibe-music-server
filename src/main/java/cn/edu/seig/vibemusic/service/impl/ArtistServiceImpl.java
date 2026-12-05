@@ -1,5 +1,8 @@
 package cn.edu.seig.vibemusic.service.impl;
 
+import java.util.Objects;
+import cn.edu.seig.vibemusic.cache.CacheEvictor;
+import cn.edu.seig.vibemusic.cache.CacheNames;
 import cn.edu.seig.vibemusic.cache.MusicCatalogCache;
 import cn.edu.seig.vibemusic.constant.MessageConstant;
 import cn.edu.seig.vibemusic.mapper.ArtistMapper;
@@ -23,7 +26,6 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.cache.annotation.CacheConfig;
-import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
 
@@ -39,7 +41,7 @@ import java.util.Set;
  * @since 2025-01-09
  */
 @Service
-@CacheConfig(cacheNames = "artistCache")
+@CacheConfig(cacheNames = CacheNames.ARTIST_LIST)
 public class ArtistServiceImpl extends ServiceImpl<ArtistMapper, Artist> implements IArtistService {
 
     @Autowired
@@ -52,6 +54,8 @@ public class ArtistServiceImpl extends ServiceImpl<ArtistMapper, Artist> impleme
     private MusicCatalogCache musicCatalogCache;
     @Autowired
     private FavoriteStatusHelper favoriteStatusHelper;
+    @Autowired
+    private CacheEvictor cacheEvictor;
 
     /**
      * 获取所有歌手列表
@@ -227,7 +231,6 @@ public class ArtistServiceImpl extends ServiceImpl<ArtistMapper, Artist> impleme
      * @return 添加结果
      */
     @Override
-    @CacheEvict(cacheNames = "artistCache", allEntries = true)
     public Result addArtist(ArtistAddDTO artistAddDTO) {
         QueryWrapper<Artist> queryWrapper = new QueryWrapper<>();
         queryWrapper.eq("name", artistAddDTO.getArtistName());
@@ -239,6 +242,8 @@ public class ArtistServiceImpl extends ServiceImpl<ArtistMapper, Artist> impleme
         BeanUtils.copyProperties(artistAddDTO, artist);
         artistMapper.insert(artist);
 
+        cacheEvictor.artistAdded();
+
         return Result.success(MessageConstant.ADD + MessageConstant.SUCCESS);
     }
 
@@ -249,9 +254,11 @@ public class ArtistServiceImpl extends ServiceImpl<ArtistMapper, Artist> impleme
      * @return 更新结果
      */
     @Override
-    @CacheEvict(cacheNames = "artistCache", allEntries = true)
     public Result updateArtist(ArtistUpdateDTO artistUpdateDTO) {
         Long artistId = artistUpdateDTO.getArtistId();
+        // 歌手名显示在他每首歌出现的地方（歌曲列表、歌单详情、收藏列表等），改名时要连带失效歌曲相关缓存
+        Artist artistInDB = artistMapper.selectById(artistId);
+        boolean renamed = artistInDB != null && !Objects.equals(artistInDB.getArtistName(), artistUpdateDTO.getArtistName());
 
         Artist artistByArtistName = artistMapper.selectOne(new QueryWrapper<Artist>().eq("name", artistUpdateDTO.getArtistName()));
         if (artistByArtistName != null && !artistByArtistName.getArtistId().equals(artistId)) {
@@ -262,6 +269,11 @@ public class ArtistServiceImpl extends ServiceImpl<ArtistMapper, Artist> impleme
         BeanUtils.copyProperties(artistUpdateDTO, artist);
         if (artistMapper.updateById(artist) == 0) {
             return Result.error(MessageConstant.UPDATE + MessageConstant.FAILED);
+        }
+
+        cacheEvictor.artistsChanged(List.of(artistId));
+        if (renamed) {
+            cacheEvictor.songsChanged(cacheEvictor.songImpactOfArtists(List.of(artistId)));
         }
 
         return Result.success(MessageConstant.UPDATE + MessageConstant.SUCCESS);
@@ -275,7 +287,6 @@ public class ArtistServiceImpl extends ServiceImpl<ArtistMapper, Artist> impleme
      * @return 更新结果
      */
     @Override
-    @CacheEvict(cacheNames = "artistCache", allEntries = true)
     public Result updateArtistAvatar(Long artistId, String avatar) {
         Artist artist = artistMapper.selectById(artistId);
         String avatarUrl = artist.getAvatar();
@@ -288,6 +299,8 @@ public class ArtistServiceImpl extends ServiceImpl<ArtistMapper, Artist> impleme
             return Result.error(MessageConstant.UPDATE + MessageConstant.FAILED);
         }
 
+        cacheEvictor.artistsChanged(List.of(artistId));
+
         return Result.success(MessageConstant.UPDATE + MessageConstant.SUCCESS);
     }
 
@@ -298,13 +311,15 @@ public class ArtistServiceImpl extends ServiceImpl<ArtistMapper, Artist> impleme
      * @return 删除结果
      */
     @Override
-    @CacheEvict(cacheNames = "artistCache", allEntries = true)
     public Result deleteArtist(Long artistId) {
         // 1. 查询歌手信息，获取头像 URL
         Artist artist = artistMapper.selectById(artistId);
         if (artist == null) {
             return Result.error(MessageConstant.ARTIST + MessageConstant.NOT_FOUND);
         }
+
+        // 外键级联删除：删除歌手会连带删除他的歌曲。删库前先查出受影响的歌曲、歌单和收藏用户
+        CacheEvictor.SongImpact impact = cacheEvictor.songImpactOfArtists(List.of(artistId));
         String avatarUrl = artist.getAvatar();
 
         // 2. 先删除 MinIO 里的头像文件
@@ -317,6 +332,9 @@ public class ArtistServiceImpl extends ServiceImpl<ArtistMapper, Artist> impleme
             return Result.error(MessageConstant.DELETE + MessageConstant.FAILED);
         }
 
+        cacheEvictor.artistsChanged(List.of(artistId));
+        cacheEvictor.songsChanged(impact);
+
         return Result.success(MessageConstant.DELETE + MessageConstant.SUCCESS);
     }
 
@@ -327,8 +345,10 @@ public class ArtistServiceImpl extends ServiceImpl<ArtistMapper, Artist> impleme
      * @return 删除结果
      */
     @Override
-    @CacheEvict(cacheNames = {"artistCache", "songCache"}, allEntries = true)
     public Result deleteArtists(List<Long> artistIds) {
+        // 外键级联删除：删除歌手会连带删除他的歌曲。删库前先查出受影响的歌曲、歌单和收藏用户
+        CacheEvictor.SongImpact impact = cacheEvictor.songImpactOfArtists(artistIds);
+
         // 1. 查询歌手信息，获取头像 URL 列表
         List<Artist> artists = artistMapper.selectByIds(artistIds);
         List<String> avatarUrlList = artists.stream()
@@ -345,6 +365,9 @@ public class ArtistServiceImpl extends ServiceImpl<ArtistMapper, Artist> impleme
         if (artistMapper.deleteByIds(artistIds) == 0) {
             return Result.error(MessageConstant.DELETE + MessageConstant.FAILED);
         }
+
+        cacheEvictor.artistsChanged(artistIds);
+        cacheEvictor.songsChanged(impact);
 
         return Result.success(MessageConstant.DELETE + MessageConstant.SUCCESS);
     }

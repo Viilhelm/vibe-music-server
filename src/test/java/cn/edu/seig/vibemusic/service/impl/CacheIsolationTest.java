@@ -1,10 +1,13 @@
 package cn.edu.seig.vibemusic.service.impl;
 
+import cn.edu.seig.vibemusic.cache.CacheEvictor;
+import cn.edu.seig.vibemusic.cache.InMemoryUserFavoriteListCache;
 import cn.edu.seig.vibemusic.cache.MusicCatalogCache;
 import cn.edu.seig.vibemusic.constant.JwtClaimsConstant;
 import cn.edu.seig.vibemusic.enumeration.RoleEnum;
 import cn.edu.seig.vibemusic.mapper.ArtistMapper;
 import cn.edu.seig.vibemusic.mapper.GenreMapper;
+import cn.edu.seig.vibemusic.mapper.PlaylistBindingMapper;
 import cn.edu.seig.vibemusic.mapper.PlaylistMapper;
 import cn.edu.seig.vibemusic.mapper.SongMapper;
 import cn.edu.seig.vibemusic.mapper.StyleMapper;
@@ -42,6 +45,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+import static cn.edu.seig.vibemusic.cache.UserFavoriteListCache.ListType.SONGS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -66,12 +70,17 @@ class CacheIsolationTest {
 
     @Configuration
     @EnableCaching
-    @Import({MusicCatalogCache.class, FavoriteStatusHelper.class,
+    @Import({MusicCatalogCache.class, FavoriteStatusHelper.class, CacheEvictor.class,
             SongServiceImpl.class, ArtistServiceImpl.class, UserFavoriteServiceImpl.class})
     static class Config {
         @Bean
         CacheManager cacheManager() {
             return new ConcurrentMapCacheManager();
+        }
+
+        @Bean
+        InMemoryUserFavoriteListCache userFavoriteListCache() {
+            return new InMemoryUserFavoriteListCache();
         }
     }
 
@@ -83,6 +92,8 @@ class CacheIsolationTest {
     private PlaylistMapper playlistMapper;
     @MockBean
     private UserFavoriteMapper userFavoriteMapper;
+    @MockBean
+    private PlaylistBindingMapper playlistBindingMapper;
     @MockBean
     private StyleMapper styleMapper;
     @MockBean
@@ -103,10 +114,13 @@ class CacheIsolationTest {
     private IUserFavoriteService userFavoriteService;
     @Autowired
     private CacheManager cacheManager;
+    @Autowired
+    private InMemoryUserFavoriteListCache favoriteListCache;
 
     @BeforeEach
     void setUp() {
         cacheManager.getCacheNames().forEach(name -> cacheManager.getCache(name).clear());
+        favoriteListCache.clear();
         // 所有 token 都视为未登出
         when(stringRedisTemplate.hasKey(anyString())).thenReturn(true);
         // alice 收藏了歌曲 1，bob 收藏了歌曲 2
@@ -179,6 +193,34 @@ class CacheIsolationTest {
         assertThat(aliceAgain).containsExactly(1L);
         // alice 的第二次请求命中了她自己的缓存
         verify(songMapper, times(1)).getSongsByIds(eq(ALICE), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void collectingSong_onlyEvictsThatUsersFavoriteList() {
+        when(userFavoriteMapper.getUserFavoriteSongIds(ALICE)).thenReturn(List.of(1L));
+        when(userFavoriteMapper.getUserFavoriteSongIds(BOB)).thenReturn(List.of(2L));
+        when(songMapper.getSongsByIds(eq(ALICE), any(), any(), any(), any(), any())).thenAnswer(invocation -> songPage(1L));
+        when(songMapper.getSongsByIds(eq(BOB), any(), any(), any(), any(), any())).thenAnswer(invocation -> songPage(2L));
+        when(userFavoriteMapper.selectCount(any())).thenReturn(0L);
+        SongDTO query = new SongDTO();
+        query.setPageNum(1);
+        query.setPageSize(10);
+        favoriteSongIdsAs(ALICE, query);
+        favoriteSongIdsAs(BOB, query);
+
+        // alice 收藏了一首新歌
+        when(userFavoriteMapper.getUserFavoriteSongIds(ALICE)).thenReturn(List.of(1L, 3L));
+        when(songMapper.getSongsByIds(eq(ALICE), any(), any(), any(), any(), any())).thenAnswer(invocation -> songPage(1L, 3L));
+        ThreadLocalUtil.set(Map.<String, Object>of(JwtClaimsConstant.USER_ID, ALICE));
+        userFavoriteService.collectSong(3L);
+
+        assertThat(favoriteListCache.isCached(SONGS, ALICE)).isFalse();
+        assertThat(favoriteListCache.isCached(SONGS, BOB)).isTrue();
+        assertThat(favoriteSongIdsAs(ALICE, query)).containsExactly(1L, 3L);
+        assertThat(favoriteSongIdsAs(BOB, query)).containsExactly(2L);
+        // alice 重新查了一次数据库，bob 仍然命中缓存
+        verify(songMapper, times(2)).getSongsByIds(eq(ALICE), any(), any(), any(), any(), any());
+        verify(songMapper, times(1)).getSongsByIds(eq(BOB), any(), any(), any(), any(), any());
     }
 
     private List<Long> favoriteSongIdsAs(long userId, SongDTO query) {
