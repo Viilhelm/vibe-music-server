@@ -204,6 +204,9 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
 
         User user = new User();
         BeanUtils.copyProperties(userDTO, user);
+        // 要更新的用户只能是 token 中的当前用户。请求体里的 userId 由客户端控制，
+        // 若直接用它 updateById，任何登录用户都能改掉别人的资料（包括登录邮箱）
+        user.setUserId(userId);
         user.setUpdateTime(LocalDateTime.now());
 
         if (userMapper.updateById(user) == 0) {
