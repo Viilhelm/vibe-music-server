@@ -1,9 +1,8 @@
 package cn.edu.seig.vibemusic.service.impl;
 
+import cn.edu.seig.vibemusic.cache.MusicCatalogCache;
 import cn.edu.seig.vibemusic.constant.JwtClaimsConstant;
 import cn.edu.seig.vibemusic.constant.MessageConstant;
-import cn.edu.seig.vibemusic.enumeration.LikeStatusEnum;
-import cn.edu.seig.vibemusic.enumeration.RoleEnum;
 import cn.edu.seig.vibemusic.mapper.GenreMapper;
 import cn.edu.seig.vibemusic.mapper.SongMapper;
 import cn.edu.seig.vibemusic.mapper.StyleMapper;
@@ -15,7 +14,6 @@ import cn.edu.seig.vibemusic.model.dto.SongUpdateDTO;
 import cn.edu.seig.vibemusic.model.entity.Genre;
 import cn.edu.seig.vibemusic.model.entity.Song;
 import cn.edu.seig.vibemusic.model.entity.Style;
-import cn.edu.seig.vibemusic.model.entity.UserFavorite;
 import cn.edu.seig.vibemusic.model.vo.SongAdminVO;
 import cn.edu.seig.vibemusic.model.vo.SongDetailVO;
 import cn.edu.seig.vibemusic.model.vo.SongVO;
@@ -67,6 +65,10 @@ public class SongServiceImpl extends ServiceImpl<SongMapper, Song> implements IS
     private MinioService minioService;
     @Autowired
     private RedisTemplate redisTemplate;
+    @Autowired
+    private MusicCatalogCache musicCatalogCache;
+    @Autowired
+    private FavoriteStatusHelper favoriteStatusHelper;
 
     /**
      * 获取所有歌曲
@@ -75,56 +77,16 @@ public class SongServiceImpl extends ServiceImpl<SongMapper, Song> implements IS
      * @return 歌曲列表
      */
     @Override
-    @Cacheable(key = "#songDTO.pageNum + '-' + #songDTO.pageSize + '-' + #songDTO.songName + '-' + #songDTO.artistName + '-' + #songDTO.album")
     public Result<PageResult<SongVO>> getAllSongs(SongDTO songDTO, HttpServletRequest request) {
-        // 获取请求头中的 token
-        String token = request.getHeader("Authorization");
-        if (token != null && token.startsWith("Bearer ")) {
-            token = token.substring(7); // 去掉 "Bearer " 前缀
-        }
-
-        Map<String, Object> map = null;
-        if (token != null && !token.isEmpty()) {
-            map = JwtUtil.parseToken(token);
-        }
-
-        // 查询歌曲列表
-        Page<SongVO> page = new Page<>(songDTO.getPageNum(), songDTO.getPageSize());
-        IPage<SongVO> songPage = songMapper.getSongsWithArtist(page, songDTO.getSongName(), songDTO.getArtistName(), songDTO.getAlbum());
-        if (songPage.getRecords().isEmpty()) {
+        // 公共数据走缓存（所有用户共用），收藏状态按当前用户单独计算，不进入缓存
+        PageResult<SongVO> songPage = musicCatalogCache.getSongPage(songDTO);
+        if (songPage.getItems() == null || songPage.getItems().isEmpty()) {
             return Result.success(MessageConstant.DATA_NOT_FOUND, new PageResult<>(0L, null));
         }
 
-        // 设置默认状态
-        List<SongVO> songVOList = songPage.getRecords().stream()
-                .peek(songVO -> songVO.setLikeStatus(LikeStatusEnum.DEFAULT.getId()))
-                .toList();
-
-        // 如果 token 解析成功且用户为登录状态，进一步操作
-        if (map != null) {
-            String role = (String) map.get(JwtClaimsConstant.ROLE);
-            if (role.equals(RoleEnum.USER.getRole())) {
-                Object userIdObj = map.get(JwtClaimsConstant.USER_ID);
-                Long userId = TypeConversionUtil.toLong(userIdObj);
-
-                // 获取用户收藏的歌曲
-                List<UserFavorite> favoriteSongs = userFavoriteMapper.selectList(new QueryWrapper<UserFavorite>()
-                        .eq("user_id", userId)
-                        .eq("type", 0));
-
-                // 获取用户收藏的歌曲 id
-                Set<Long> favoriteSongIds = favoriteSongs.stream()
-                        .map(UserFavorite::getSongId)
-                        .collect(Collectors.toSet());
-
-                // 检查并更新状态
-                for (SongVO songVO : songVOList) {
-                    if (favoriteSongIds.contains(songVO.getSongId())) {
-                        songVO.setLikeStatus(LikeStatusEnum.LIKE.getId());
-                    }
-                }
-            }
-        }
+        Long userId = favoriteStatusHelper.getLoginUserId(request);
+        Set<Long> favoriteSongIds = favoriteStatusHelper.getFavoriteSongIds(userId);
+        List<SongVO> songVOList = favoriteStatusHelper.withLikeStatus(songPage.getItems(), favoriteSongIds);
 
         return Result.success(new PageResult<>(songPage.getTotal(), songVOList));
     }
@@ -136,7 +98,7 @@ public class SongServiceImpl extends ServiceImpl<SongMapper, Song> implements IS
      * @return 歌曲列表
      */
     @Override
-    @Cacheable(key = "#songDTO.pageNum + '-' + #songDTO.pageSize + '-' + #songDTO.songName + '-' + #songDTO.album + '-' + #songDTO.artistId")
+    @Cacheable(key = "'adminList:' + #songDTO.pageNum + '-' + #songDTO.pageSize + '-' + #songDTO.songName + '-' + #songDTO.album + '-' + #songDTO.artistId")
     public Result<PageResult<SongAdminVO>> getAllSongsByArtist(SongAndArtistDTO songDTO) {
         // 分页查询
         Page<SongAdminVO> page = new Page<>(songDTO.getPageNum(), songDTO.getPageSize());
@@ -233,38 +195,17 @@ public class SongServiceImpl extends ServiceImpl<SongMapper, Song> implements IS
      * @return 歌曲详情
      */
     @Override
-    @Cacheable(key = "#songId")
     public Result<SongDetailVO> getSongDetail(Long songId, HttpServletRequest request) {
-        SongDetailVO songDetailVO = songMapper.getSongDetailById(songId);
-
-        // 获取请求头中的 token
-        String token = request.getHeader("Authorization");
-        if (token != null && token.startsWith("Bearer ")) {
-            token = token.substring(7);  // 去掉 "Bearer " 前缀
+        SongDetailVO cached = musicCatalogCache.getSongDetail(songId);
+        if (cached == null) {
+            return Result.success(null);
         }
 
-        Map<String, Object> map = null;
-        if (token != null && !token.isEmpty()) {
-            map = JwtUtil.parseToken(token);
-        }
-
-        // 如果 token 解析成功且用户为登录状态，进一步操作
-        if (map != null) {
-            String role = (String) map.get(JwtClaimsConstant.ROLE);
-            if (role.equals(RoleEnum.USER.getRole())) {
-                Object userIdObj = map.get(JwtClaimsConstant.USER_ID);
-                Long userId = TypeConversionUtil.toLong(userIdObj);
-
-                // 获取用户收藏的歌曲
-                UserFavorite favoriteSong = userFavoriteMapper.selectOne(new QueryWrapper<UserFavorite>()
-                        .eq("user_id", userId)
-                        .eq("type", 0)
-                        .eq("song_id", songId));
-                if (favoriteSong != null) {
-                    songDetailVO.setLikeStatus(LikeStatusEnum.LIKE.getId());
-                }
-            }
-        }
+        // 复制一份再填充收藏状态，不修改缓存返回的对象
+        SongDetailVO songDetailVO = new SongDetailVO();
+        BeanUtils.copyProperties(cached, songDetailVO);
+        Long userId = favoriteStatusHelper.getLoginUserId(request);
+        songDetailVO.setLikeStatus(FavoriteStatusHelper.likeStatus(favoriteStatusHelper.isFavoriteSong(userId, songId)));
 
         return Result.success(songDetailVO);
     }

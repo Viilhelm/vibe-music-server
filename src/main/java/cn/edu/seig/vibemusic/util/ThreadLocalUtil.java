@@ -1,5 +1,9 @@
 package cn.edu.seig.vibemusic.util;
 
+import cn.edu.seig.vibemusic.constant.JwtClaimsConstant;
+
+import java.util.Map;
+
 /**
  * ThreadLocal 工具类
  */
@@ -17,6 +21,15 @@ public class ThreadLocalUtil {
     // 存储键值对
     public static void set(Object value) {
         THREAD_LOCAL.set(value);
+    }
+
+    // 获取当前登录用户的 ID（由登录拦截器写入），未登录或不是普通用户时返回 null
+    public static Long getUserId() {
+        Map<String, Object> claims = get();
+        if (claims == null || claims.get(JwtClaimsConstant.USER_ID) == null) {
+            return null;
+        }
+        return TypeConversionUtil.toLong(claims.get(JwtClaimsConstant.USER_ID));
     }
 
     // 清除ThreadLocal 防止内存泄漏

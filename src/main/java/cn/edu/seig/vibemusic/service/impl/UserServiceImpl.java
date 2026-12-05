@@ -312,7 +312,6 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
      * @return 结果
      */
     @Override
-    @CacheEvict(cacheNames = {"userCache", "userFavoriteCache", "songCache", "artistCache", "playlistCache"}, allEntries = true)
     public Result logout(String token) {
         // 注销token
         Boolean result = stringRedisTemplate.delete(token);

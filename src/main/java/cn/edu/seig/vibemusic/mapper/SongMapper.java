@@ -95,7 +95,8 @@ public interface SongMapper extends BaseMapper<Song> {
     SongDetailVO getSongDetailById(Long songId);
 
     // 根据用户收藏的歌曲id列表获取歌曲列表
-    IPage<SongVO> getSongsByIds(Page<SongVO> page,
+    IPage<SongVO> getSongsByIds(@Param("userId") Long userId,
+                                Page<SongVO> page,
                                 @Param("songIds") List<Long> songIds,
                                 @Param("songName") String songName,
                                 @Param("artistName") String artistName,
