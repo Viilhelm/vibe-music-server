@@ -4,6 +4,7 @@ import cn.edu.seig.vibemusic.cache.CacheEvictor;
 import cn.edu.seig.vibemusic.cache.CacheNames;
 import cn.edu.seig.vibemusic.cache.InMemoryUserFavoriteListCache;
 import cn.edu.seig.vibemusic.cache.MusicCatalogCache;
+import cn.edu.seig.vibemusic.constant.JwtClaimsConstant;
 import cn.edu.seig.vibemusic.mapper.ArtistMapper;
 import cn.edu.seig.vibemusic.mapper.CommentMapper;
 import cn.edu.seig.vibemusic.mapper.GenreMapper;
@@ -12,22 +13,32 @@ import cn.edu.seig.vibemusic.mapper.PlaylistMapper;
 import cn.edu.seig.vibemusic.mapper.SongMapper;
 import cn.edu.seig.vibemusic.mapper.StyleMapper;
 import cn.edu.seig.vibemusic.mapper.UserFavoriteMapper;
+import cn.edu.seig.vibemusic.mapper.UserMapper;
 import cn.edu.seig.vibemusic.model.dto.ArtistUpdateDTO;
+import cn.edu.seig.vibemusic.model.dto.CommentSongDTO;
 import cn.edu.seig.vibemusic.model.dto.SongUpdateDTO;
+import cn.edu.seig.vibemusic.model.dto.UserDTO;
 import cn.edu.seig.vibemusic.model.entity.Artist;
 import cn.edu.seig.vibemusic.model.entity.Comment;
 import cn.edu.seig.vibemusic.model.entity.Playlist;
 import cn.edu.seig.vibemusic.model.entity.PlaylistBinding;
 import cn.edu.seig.vibemusic.model.entity.Song;
+import cn.edu.seig.vibemusic.model.entity.User;
 import cn.edu.seig.vibemusic.model.entity.UserFavorite;
+import cn.edu.seig.vibemusic.model.vo.CommentVO;
+import cn.edu.seig.vibemusic.model.vo.SongDetailVO;
 import cn.edu.seig.vibemusic.service.IArtistService;
 import cn.edu.seig.vibemusic.service.ICommentService;
 import cn.edu.seig.vibemusic.service.IPlaylistService;
+import cn.edu.seig.vibemusic.service.EmailService;
 import cn.edu.seig.vibemusic.service.ISongService;
+import cn.edu.seig.vibemusic.service.IUserService;
 import cn.edu.seig.vibemusic.service.MinioService;
+import cn.edu.seig.vibemusic.util.ThreadLocalUtil;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -42,9 +53,11 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.test.context.junit.jupiter.SpringJUnitConfig;
 
 import java.util.List;
+import java.util.Map;
 
 import static cn.edu.seig.vibemusic.cache.UserFavoriteListCache.ListType.PLAYLISTS;
 import static cn.edu.seig.vibemusic.cache.UserFavoriteListCache.ListType.SONGS;
@@ -53,6 +66,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -75,7 +90,8 @@ class CacheEvictionTest {
     @Configuration
     @EnableCaching
     @Import({MusicCatalogCache.class, FavoriteStatusHelper.class, CacheEvictor.class,
-            SongServiceImpl.class, ArtistServiceImpl.class, PlaylistServiceImpl.class, CommentServiceImpl.class})
+            SongServiceImpl.class, ArtistServiceImpl.class, PlaylistServiceImpl.class, CommentServiceImpl.class,
+            UserServiceImpl.class})
     static class Config {
         @Bean
         CacheManager cacheManager() {
@@ -101,6 +117,10 @@ class CacheEvictionTest {
     @MockBean
     private CommentMapper commentMapper;
     @MockBean
+    private UserMapper userMapper;
+    @MockBean
+    private EmailService emailService;
+    @MockBean
     private StyleMapper styleMapper;
     @MockBean
     private GenreMapper genreMapper;
@@ -120,6 +140,8 @@ class CacheEvictionTest {
     @Autowired
     private ICommentService commentService;
     @Autowired
+    private IUserService userService;
+    @Autowired
     private CacheManager cacheManager;
     @Autowired
     private InMemoryUserFavoriteListCache favoriteListCache;
@@ -128,7 +150,7 @@ class CacheEvictionTest {
     @BeforeAll
     static void initEntityMetadata() {
         MapperBuilderAssistant assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
-        for (Class<?> entity : List.of(Song.class, PlaylistBinding.class, UserFavorite.class)) {
+        for (Class<?> entity : List.of(Song.class, PlaylistBinding.class, UserFavorite.class, Comment.class)) {
             TableInfoHelper.initTableInfo(assistant, entity);
         }
     }
@@ -140,10 +162,12 @@ class CacheEvictionTest {
 
         put(CacheNames.SONG_LIST, "user:1-20-null-null-null");
         put(CacheNames.SONG_DETAIL, SONG, OTHER_SONG);
+        put(CacheNames.SONG_COMMENTS, SONG, OTHER_SONG);
         put(CacheNames.ARTIST_LIST, "1-20-null-null-null");
         put(CacheNames.ARTIST_DETAIL, ARTIST, OTHER_ARTIST);
         put(CacheNames.PLAYLIST_LIST, "1-20-null-null");
         put(CacheNames.PLAYLIST_DETAIL, PLAYLIST, OTHER_PLAYLIST);
+        put(CacheNames.PLAYLIST_COMMENTS, PLAYLIST, OTHER_PLAYLIST);
         for (long user : new long[]{ALICE, BOB}) {
             favoriteListCache.put(SONGS, user, "1-20-null-null-null", "cached");
             favoriteListCache.put(PLAYLISTS, user, "1-20-null-null", "cached");
@@ -153,21 +177,81 @@ class CacheEvictionTest {
         when(songMapper.selectList(any())).thenReturn(List.of(new Song().setSongId(SONG).setArtistId(ARTIST)));
         when(playlistBindingMapper.selectList(any())).thenReturn(List.of(new PlaylistBinding().setPlaylistId(PLAYLIST).setSongId(SONG)));
         when(userFavoriteMapper.selectList(any())).thenReturn(List.of(new UserFavorite().setUserId(ALICE)));
+        // alice 评论过歌曲 1 和歌单 5
+        when(commentMapper.selectList(any())).thenReturn(List.of(new Comment().setSongId(SONG), new Comment().setPlaylistId(PLAYLIST)));
+    }
+
+    @AfterEach
+    void clearLoginUser() {
+        ThreadLocalUtil.remove();
     }
 
     @Test
-    void likingAComment_onlyEvictsThatSongsDetail() {
+    void likingAComment_onlyEvictsThatSongsComments() {
         when(commentMapper.selectById(100L)).thenReturn(new Comment().setCommentId(100L).setSongId(SONG).setLikeCount(0L));
         when(commentMapper.updateById(any(Comment.class))).thenReturn(1);
 
         commentService.likeComment(100L);
 
-        assertThat(cached(CacheNames.SONG_DETAIL, SONG)).isFalse();
-        assertThat(cached(CacheNames.SONG_DETAIL, OTHER_SONG)).isTrue();
-        // 以前这一步会清空整个 songCache 和 playlistCache
+        assertThat(cached(CacheNames.SONG_COMMENTS, SONG)).isFalse();
+        assertThat(cached(CacheNames.SONG_COMMENTS, OTHER_SONG)).isTrue();
+        // 评论单独缓存：歌曲详情本身不受影响
+        assertThat(cached(CacheNames.SONG_DETAIL, SONG)).isTrue();
         assertThat(cached(CacheNames.SONG_LIST, "user:1-20-null-null-null")).isTrue();
         assertThat(cached(CacheNames.PLAYLIST_DETAIL, PLAYLIST)).isTrue();
+        assertThat(cached(CacheNames.PLAYLIST_COMMENTS, PLAYLIST)).isTrue();
         assertThat(cached(CacheNames.PLAYLIST_LIST, "1-20-null-null")).isTrue();
+    }
+
+    @Test
+    void songDetail_isNotRequeriedWhenItsCommentsChange() {
+        long song = 3L;
+        when(songMapper.getSongDetailById(song)).thenAnswer(invocation -> {
+            SongDetailVO detail = new SongDetailVO();
+            detail.setSongId(song);
+            return detail;
+        });
+        when(commentMapper.getSongComments(song)).thenReturn(List.of(comment(1L)), List.of(comment(1L), comment(2L)));
+        when(commentMapper.insert(any(Comment.class))).thenReturn(1);
+
+        assertThat(songService.getSongDetail(song, new MockHttpServletRequest()).getData().getComments()).hasSize(1);
+        postComment(song);
+        SongDetailVO afterComment = songService.getSongDetail(song, new MockHttpServletRequest()).getData();
+
+        assertThat(afterComment.getComments()).extracting(CommentVO::getCommentId).containsExactly(1L, 2L);
+        verify(songMapper, times(1)).getSongDetailById(song);
+        verify(commentMapper, times(2)).getSongComments(song);
+    }
+
+    @Test
+    void userRename_evictsCommentsWhereTheyCommented_only() {
+        when(userMapper.updateById(any(User.class))).thenReturn(1);
+        UserDTO dto = new UserDTO();
+        dto.setUserId(ALICE);
+        dto.setUsername("alice2");
+
+        userService.updateUser(dto);
+
+        assertThat(cached(CacheNames.SONG_COMMENTS, SONG)).isFalse();
+        assertThat(cached(CacheNames.PLAYLIST_COMMENTS, PLAYLIST)).isFalse();
+        assertThat(cached(CacheNames.SONG_COMMENTS, OTHER_SONG)).isTrue();
+        assertThat(cached(CacheNames.PLAYLIST_COMMENTS, OTHER_PLAYLIST)).isTrue();
+        assertThat(cached(CacheNames.SONG_DETAIL, SONG)).isTrue();
+        assertThat(cached(CacheNames.PLAYLIST_DETAIL, PLAYLIST)).isTrue();
+    }
+
+    @Test
+    void deletingAUser_findsTheirCommentsBeforeTheCascadeDelete() {
+        when(userMapper.deleteById(anyLong())).thenReturn(1);
+
+        userService.deleteUser(ALICE);
+
+        InOrder order = inOrder(commentMapper, userMapper);
+        order.verify(commentMapper).selectList(any());
+        order.verify(userMapper).deleteById(anyLong());
+        assertThat(cached(CacheNames.SONG_COMMENTS, SONG)).isFalse();
+        assertThat(cached(CacheNames.PLAYLIST_COMMENTS, PLAYLIST)).isFalse();
+        assertThat(cached(CacheNames.SONG_COMMENTS, OTHER_SONG)).isTrue();
     }
 
     @Test
@@ -271,6 +355,20 @@ class CacheEvictionTest {
         assertThat(favoriteListCache.isCached(PLAYLISTS, BOB)).isTrue();
         assertThat(favoriteListCache.isCached(SONGS, ALICE)).isTrue();
         assertThat(cached(CacheNames.SONG_DETAIL, SONG)).isTrue();
+    }
+
+    private void postComment(long songId) {
+        ThreadLocalUtil.set(Map.<String, Object>of(JwtClaimsConstant.USER_ID, ALICE));
+        CommentSongDTO dto = new CommentSongDTO();
+        dto.setSongId(songId);
+        dto.setContent("new");
+        commentService.addSongComment(dto);
+    }
+
+    private static CommentVO comment(long id) {
+        CommentVO comment = new CommentVO();
+        comment.setCommentId(id);
+        return comment;
     }
 
     private static ArtistUpdateDTO artistUpdate(String name) {

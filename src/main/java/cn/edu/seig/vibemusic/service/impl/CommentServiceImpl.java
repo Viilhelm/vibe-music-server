@@ -56,7 +56,7 @@ public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> impl
             return Result.error(MessageConstant.ADD + MessageConstant.FAILED);
         }
 
-        // 评论只出现在所属歌曲的详情里
+        // 只影响这首歌的评论缓存，歌曲详情不受影响
         cacheEvictor.songCommentsChanged(commentSongDTO.getSongId());
         return Result.success(MessageConstant.ADD + MessageConstant.SUCCESS);
     }
@@ -82,7 +82,7 @@ public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> impl
             return Result.error(MessageConstant.ADD + MessageConstant.FAILED);
         }
 
-        // 评论只出现在所属歌单的详情里
+        // 只影响这个歌单的评论缓存，歌单详情不受影响
         cacheEvictor.playlistCommentsChanged(commentPlaylistDTO.getPlaylistId());
         return Result.success(MessageConstant.ADD + MessageConstant.SUCCESS);
     }

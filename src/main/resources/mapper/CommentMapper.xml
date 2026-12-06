@@ -2,4 +2,34 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="cn.edu.seig.vibemusic.mapper.CommentMapper">
 
+    <!-- 歌曲的评论（含评论者用户名和头像） -->
+    <select id="getSongComments" resultType="cn.edu.seig.vibemusic.model.vo.CommentVO">
+        SELECT c.id          AS commentId,
+               u.username    AS username,
+               u.user_avatar AS userAvatar,
+               c.content     AS content,
+               c.create_time AS createTime,
+               c.like_count  AS likeCount
+        FROM tb_comment c
+                 LEFT JOIN tb_user u ON c.user_id = u.id
+        WHERE c.song_id = #{songId}
+          AND c.type = 0
+        ORDER BY c.id
+    </select>
+
+    <!-- 歌单的评论（含评论者用户名和头像） -->
+    <select id="getPlaylistComments" resultType="cn.edu.seig.vibemusic.model.vo.CommentVO">
+        SELECT c.id          AS commentId,
+               u.username    AS username,
+               u.user_avatar AS userAvatar,
+               c.content     AS content,
+               c.create_time AS createTime,
+               c.like_count  AS likeCount
+        FROM tb_comment c
+                 LEFT JOIN tb_user u ON c.user_id = u.id
+        WHERE c.playlist_id = #{playlistId}
+          AND c.type = 1
+        ORDER BY c.id
+    </select>
+
 </mapper>

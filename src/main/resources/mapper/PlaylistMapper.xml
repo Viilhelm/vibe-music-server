@@ -18,17 +18,9 @@
             <result column="audioUrl" property="audioUrl"/>
             <result column="releaseTime" property="releaseTime"/>
         </collection>
-        <collection property="comments" ofType="cn.edu.seig.vibemusic.model.vo.CommentVO">
-            <id column="commentId" property="commentId"/>
-            <result column="username" property="username"/>
-            <result column="userAvatar" property="userAvatar"/>
-            <result column="content" property="content"/>
-            <result column="createTime" property="createTime"/>
-            <result column="likeCount" property="likeCount"/>
-        </collection>
     </resultMap>
 
-    <!-- 查询歌单详情 -->
+    <!-- 查询歌单详情（不含评论，评论见 CommentMapper.getPlaylistComments） -->
     <select id="getPlaylistDetailById" resultMap="PlaylistDetailVOResultMap">
         SELECT p.id           AS playlistId,
                p.title        AS title,
@@ -41,19 +33,11 @@
                s.cover_url    AS songCoverUrl,
                s.audio_url    AS audioUrl,
                s.release_time AS releaseTime,
-               a.name         AS artistName,
-               c.id           AS commentId,
-               c.content      AS content,
-               c.create_time  AS createTime,
-               c.like_count   AS likeCount,
-               u.username     AS username,
-               u.user_avatar  AS userAvatar
+               a.name         AS artistName
         FROM tb_playlist p
                  LEFT JOIN tb_playlist_binding pb ON p.id = pb.playlist_id
                  LEFT JOIN tb_song s ON pb.song_id = s.id
                  LEFT JOIN tb_artist a ON s.artist_id = a.id
-                 LEFT JOIN tb_comment c ON p.id = c.playlist_id AND c.type = 1
-                 LEFT JOIN tb_user u ON c.user_id = u.id
         WHERE p.id = #{playlistId}
     </select>
 

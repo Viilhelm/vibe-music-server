@@ -1,5 +1,6 @@
 package cn.edu.seig.vibemusic.cache;
 
+import cn.edu.seig.vibemusic.mapper.CommentMapper;
 import cn.edu.seig.vibemusic.mapper.PlaylistBindingMapper;
 import cn.edu.seig.vibemusic.mapper.SongMapper;
 import cn.edu.seig.vibemusic.mapper.UserFavoriteMapper;
@@ -40,14 +41,15 @@ import static cn.edu.seig.vibemusic.cache.UserFavoriteListCache.ListType.SONGS;
  * <p>
  * 数据依赖关系（谁的数据会出现在哪些缓存里）：
  * <pre>
- *   评论           → 所属歌曲或歌单的详情（详情里带评论列表）
+ *   评论           → 所属歌曲或歌单的评论缓存（评论和详情分开缓存，详情不受影响）
+ *   用户名 / 头像   → 该用户评论过的歌曲、歌单的评论缓存（评论里显示评论者的用户名和头像）
  *   收藏 / 取消收藏 → 该用户的收藏列表
  *   歌曲           → 歌曲列表、该歌曲详情、所属歌手的详情、包含它的歌单详情、收藏了它的用户的收藏列表
  *   歌手名         → 该歌手每首歌出现的地方（按该歌手的全部歌曲处理）；删除歌手会级联删除这些歌曲
  *   歌手其他信息    → 歌手列表、该歌手详情
  *   歌单           → 歌单列表、该歌单详情、收藏了它的用户的收藏列表
  * </pre>
- * 已知未覆盖：评论里显示的用户名和头像，用户修改资料后，他评论过的歌曲 / 歌单详情要等缓存过期才会更新。
+ * 删除歌曲 / 歌单时不需要删它的评论缓存：详情查不到时直接返回，不会再读评论缓存，等它过期即可。
  */
 @Component
 public class CacheEvictor {
@@ -62,6 +64,8 @@ public class CacheEvictor {
     private PlaylistBindingMapper playlistBindingMapper;
     @Autowired
     private UserFavoriteMapper userFavoriteMapper;
+    @Autowired
+    private CommentMapper commentMapper;
 
     /**
      * 一组歌曲变化时受影响的缓存
@@ -84,20 +88,47 @@ public class CacheEvictor {
     public record PlaylistImpact(Set<Long> playlistIds, Set<Long> favoritedBy) {
     }
 
+    /**
+     * 一组用户评论过的歌曲和歌单
+     */
+    public record CommentImpact(Set<Long> songIds, Set<Long> playlistIds) {
+    }
+
     // ---------------------------------------------------------------- 评论
 
     public void songCommentsChanged(Long songId) {
-        evict(CacheNames.SONG_DETAIL, songId);
+        evict(CacheNames.SONG_COMMENTS, songId);
     }
 
     public void playlistCommentsChanged(Long playlistId) {
-        evict(CacheNames.PLAYLIST_DETAIL, playlistId);
+        evict(CacheNames.PLAYLIST_COMMENTS, playlistId);
     }
 
-    /** 点赞、取消点赞、删除评论：只影响这条评论所属的歌曲或歌单 */
+    /** 点赞、取消点赞、删除评论：只影响这条评论所属的歌曲或歌单的评论缓存 */
     public void commentChanged(Comment comment) {
-        evict(CacheNames.SONG_DETAIL, comment.getSongId());
-        evict(CacheNames.PLAYLIST_DETAIL, comment.getPlaylistId());
+        evict(CacheNames.SONG_COMMENTS, comment.getSongId());
+        evict(CacheNames.PLAYLIST_COMMENTS, comment.getPlaylistId());
+    }
+
+    // ---------------------------------------------------------------- 用户
+
+    /**
+     * 查出这些用户评论过的歌曲和歌单。删除用户时必须在删库前调用（评论随用户级联删除）。
+     */
+    public CommentImpact commentsByUsers(Collection<Long> userIds) {
+        Set<Long> ids = nonNull(userIds);
+        if (ids.isEmpty()) {
+            return new CommentImpact(Set.of(), Set.of());
+        }
+        List<Comment> comments = commentMapper.selectList(new LambdaQueryWrapper<Comment>()
+                .select(Comment::getSongId, Comment::getPlaylistId).in(Comment::getUserId, ids));
+        return new CommentImpact(column(comments, Comment::getSongId), column(comments, Comment::getPlaylistId));
+    }
+
+    /** 用户改了用户名或头像、或者被删除：他评论过的地方要重新查评论 */
+    public void commentAuthorsChanged(CommentImpact impact) {
+        evictAll(CacheNames.SONG_COMMENTS, impact.songIds());
+        evictAll(CacheNames.PLAYLIST_COMMENTS, impact.playlistIds());
     }
 
     // ---------------------------------------------------------------- 收藏

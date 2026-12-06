@@ -1,5 +1,6 @@
 package cn.edu.seig.vibemusic.service.impl;
 
+import cn.edu.seig.vibemusic.cache.CacheEvictor;
 import cn.edu.seig.vibemusic.constant.JwtClaimsConstant;
 import cn.edu.seig.vibemusic.mapper.UserMapper;
 import cn.edu.seig.vibemusic.model.dto.UserDTO;
@@ -29,6 +30,8 @@ class UserServiceImplTest {
 
     @Mock
     private UserMapper userMapper;
+    @Mock
+    private CacheEvictor cacheEvictor;
     @InjectMocks
     private UserServiceImpl userService;
 

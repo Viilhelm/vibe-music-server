@@ -1,10 +1,12 @@
 package cn.edu.seig.vibemusic.cache;
 
 import cn.edu.seig.vibemusic.mapper.ArtistMapper;
+import cn.edu.seig.vibemusic.mapper.CommentMapper;
 import cn.edu.seig.vibemusic.mapper.PlaylistMapper;
 import cn.edu.seig.vibemusic.mapper.SongMapper;
 import cn.edu.seig.vibemusic.model.dto.SongDTO;
 import cn.edu.seig.vibemusic.model.vo.ArtistDetailVO;
+import cn.edu.seig.vibemusic.model.vo.CommentVO;
 import cn.edu.seig.vibemusic.model.vo.PlaylistDetailVO;
 import cn.edu.seig.vibemusic.model.vo.SongDetailVO;
 import cn.edu.seig.vibemusic.model.vo.SongVO;
@@ -14,6 +16,8 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Component;
+
+import java.util.List;
 
 /**
  * 歌曲、歌手、歌单的公共数据缓存。
@@ -35,6 +39,8 @@ public class MusicCatalogCache {
     private ArtistMapper artistMapper;
     @Autowired
     private PlaylistMapper playlistMapper;
+    @Autowired
+    private CommentMapper commentMapper;
 
     /**
      * 分页查询歌曲列表（不含收藏状态）
@@ -48,7 +54,7 @@ public class MusicCatalogCache {
     }
 
     /**
-     * 歌曲详情（不含收藏状态），歌曲不存在时返回 null
+     * 歌曲详情（不含收藏状态和评论），歌曲不存在时返回 null
      */
     @Cacheable(cacheNames = CacheNames.SONG_DETAIL, key = "#songId")
     public SongDetailVO getSongDetail(Long songId) {
@@ -64,10 +70,26 @@ public class MusicCatalogCache {
     }
 
     /**
-     * 歌单详情及其歌曲（不含收藏状态），歌单不存在时返回 null
+     * 歌单详情及其歌曲（不含收藏状态和评论），歌单不存在时返回 null
      */
     @Cacheable(cacheNames = CacheNames.PLAYLIST_DETAIL, key = "#playlistId")
     public PlaylistDetailVO getPlaylistDetail(Long playlistId) {
         return playlistMapper.getPlaylistDetailById(playlistId);
+    }
+
+    /**
+     * 歌曲的评论列表
+     */
+    @Cacheable(cacheNames = CacheNames.SONG_COMMENTS, key = "#songId")
+    public List<CommentVO> getSongComments(Long songId) {
+        return commentMapper.getSongComments(songId);
+    }
+
+    /**
+     * 歌单的评论列表
+     */
+    @Cacheable(cacheNames = CacheNames.PLAYLIST_COMMENTS, key = "#playlistId")
+    public List<CommentVO> getPlaylistComments(Long playlistId) {
+        return commentMapper.getPlaylistComments(playlistId);
     }
 }

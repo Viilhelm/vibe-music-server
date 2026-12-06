@@ -6,6 +6,7 @@ import cn.edu.seig.vibemusic.cache.MusicCatalogCache;
 import cn.edu.seig.vibemusic.constant.JwtClaimsConstant;
 import cn.edu.seig.vibemusic.enumeration.RoleEnum;
 import cn.edu.seig.vibemusic.mapper.ArtistMapper;
+import cn.edu.seig.vibemusic.mapper.CommentMapper;
 import cn.edu.seig.vibemusic.mapper.GenreMapper;
 import cn.edu.seig.vibemusic.mapper.PlaylistBindingMapper;
 import cn.edu.seig.vibemusic.mapper.PlaylistMapper;
@@ -94,6 +95,8 @@ class CacheIsolationTest {
     private UserFavoriteMapper userFavoriteMapper;
     @MockBean
     private PlaylistBindingMapper playlistBindingMapper;
+    @MockBean
+    private CommentMapper commentMapper;
     @MockBean
     private StyleMapper styleMapper;
     @MockBean

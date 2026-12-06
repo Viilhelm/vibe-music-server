@@ -213,9 +213,10 @@ public class PlaylistServiceImpl extends ServiceImpl<PlaylistMapper, Playlist> i
             return Result.success(null);
         }
 
-        // 复制一份再填充收藏状态，不修改缓存返回的对象
+        // 复制一份再填充评论和收藏状态，不修改缓存返回的对象。评论单独缓存，有新评论时歌单和其中的歌曲不用重查
         PlaylistDetailVO playlistDetailVO = new PlaylistDetailVO();
         BeanUtils.copyProperties(cached, playlistDetailVO);
+        playlistDetailVO.setComments(musicCatalogCache.getPlaylistComments(playlistId));
         Long userId = favoriteStatusHelper.getLoginUserId(request);
         playlistDetailVO.setLikeStatus(FavoriteStatusHelper.likeStatus(favoriteStatusHelper.isFavoritePlaylist(userId, playlistId)));
         Set<Long> favoriteSongIds = favoriteStatusHelper.getFavoriteSongIds(userId);

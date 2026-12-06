@@ -204,9 +204,10 @@ public class SongServiceImpl extends ServiceImpl<SongMapper, Song> implements IS
             return Result.success(null);
         }
 
-        // 复制一份再填充收藏状态，不修改缓存返回的对象
+        // 复制一份再填充评论和收藏状态，不修改缓存返回的对象。评论单独缓存，有新评论时歌曲信息不用重查
         SongDetailVO songDetailVO = new SongDetailVO();
         BeanUtils.copyProperties(cached, songDetailVO);
+        songDetailVO.setComments(musicCatalogCache.getSongComments(songId));
         Long userId = favoriteStatusHelper.getLoginUserId(request);
         songDetailVO.setLikeStatus(FavoriteStatusHelper.likeStatus(favoriteStatusHelper.isFavoriteSong(userId, songId)));
 

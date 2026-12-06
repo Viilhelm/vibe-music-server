@@ -1,6 +1,6 @@
 package cn.edu.seig.vibemusic.service.impl;
 
-
+import cn.edu.seig.vibemusic.cache.CacheEvictor;
 import cn.edu.seig.vibemusic.constant.JwtClaimsConstant;
 import cn.edu.seig.vibemusic.constant.MessageConstant;
 import cn.edu.seig.vibemusic.enumeration.RoleEnum;
@@ -57,6 +57,8 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
     private EmailService emailService;
     @Autowired
     private MinioService minioService;
+    @Autowired
+    private CacheEvictor cacheEvictor;
 
     /**
      * 发送验证码
@@ -212,6 +214,8 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
         if (userMapper.updateById(user) == 0) {
             return Result.error(MessageConstant.UPDATE + MessageConstant.FAILED);
         }
+        // 评论里显示评论者的用户名和头像
+        cacheEvictor.commentAuthorsChanged(cacheEvictor.commentsByUsers(List.of(userId)));
         return Result.success(MessageConstant.UPDATE + MessageConstant.SUCCESS);
     }
 
@@ -238,6 +242,8 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
                 new QueryWrapper<User>().eq("id", userId)) == 0) {
             return Result.error(MessageConstant.UPDATE + MessageConstant.FAILED);
         }
+        // 评论里显示评论者的用户名和头像
+        cacheEvictor.commentAuthorsChanged(cacheEvictor.commentsByUsers(List.of(userId)));
         return Result.success(MessageConstant.UPDATE + MessageConstant.SUCCESS);
     }
 
@@ -346,10 +352,14 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
             minioService.deleteFile(userAvatar);
         }
 
+        // 评论随用户级联删除，删库前先查出他评论过的歌曲和歌单
+        CacheEvictor.CommentImpact commented = cacheEvictor.commentsByUsers(List.of(userId));
+
         // 删除用户
         if (userMapper.deleteById(userId) == 0) {
             return Result.error(MessageConstant.DELETE + MessageConstant.FAILED);
         }
+        cacheEvictor.commentAuthorsChanged(commented);
         return Result.success(MessageConstant.DELETE + MessageConstant.SUCCESS);
     }
 
@@ -488,6 +498,8 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
         if (userMapper.updateById(user) == 0) {
             return Result.error(MessageConstant.UPDATE + MessageConstant.FAILED);
         }
+        // 评论里显示评论者的用户名和头像
+        cacheEvictor.commentAuthorsChanged(cacheEvictor.commentsByUsers(List.of(userId)));
         return Result.success(MessageConstant.UPDATE + MessageConstant.SUCCESS);
     }
 
@@ -531,9 +543,12 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
     @Override
     @CacheEvict(cacheNames = "userCache", allEntries = true)
     public Result deleteUser(Long userId) {
+        // 评论随用户级联删除，删库前先查出他评论过的歌曲和歌单
+        CacheEvictor.CommentImpact commented = cacheEvictor.commentsByUsers(List.of(userId));
         if (userMapper.deleteById(userId) == 0) {
             return Result.error(MessageConstant.DELETE + MessageConstant.FAILED);
         }
+        cacheEvictor.commentAuthorsChanged(commented);
         return Result.success(MessageConstant.DELETE + MessageConstant.SUCCESS);
     }
 
@@ -546,9 +561,12 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
     @Override
     @CacheEvict(cacheNames = "userCache", allEntries = true)
     public Result deleteUsers(List<Long> userIds) {
+        // 评论随用户级联删除，删库前先查出他评论过的歌曲和歌单
+        CacheEvictor.CommentImpact commented = cacheEvictor.commentsByUsers(userIds);
         if (userMapper.deleteByIds(userIds) == 0) {
             return Result.error(MessageConstant.DELETE + MessageConstant.FAILED);
         }
+        cacheEvictor.commentAuthorsChanged(commented);
         return Result.success(MessageConstant.DELETE + MessageConstant.SUCCESS);
     }
 
