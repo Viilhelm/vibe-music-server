@@ -8,13 +8,12 @@ import cn.edu.seig.vibemusic.model.entity.Comment;
 import cn.edu.seig.vibemusic.model.entity.PlaylistBinding;
 import cn.edu.seig.vibemusic.model.entity.Song;
 import cn.edu.seig.vibemusic.model.entity.UserFavorite;
+import cn.edu.seig.vibemusic.util.AfterCommit;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.cache.Cache;
 import org.springframework.cache.CacheManager;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.Collection;
 import java.util.HashSet;
@@ -137,11 +136,11 @@ public class CacheEvictor {
     // ---------------------------------------------------------------- 收藏
 
     public void favoriteSongsChanged(Long userId) {
-        afterCommit(() -> userFavoriteListCache.evict(SONGS, userId));
+        AfterCommit.run(() -> userFavoriteListCache.evict(SONGS, userId));
     }
 
     public void favoritePlaylistsChanged(Long userId) {
-        afterCommit(() -> userFavoriteListCache.evict(PLAYLISTS, userId));
+        AfterCommit.run(() -> userFavoriteListCache.evict(PLAYLISTS, userId));
     }
 
     // ---------------------------------------------------------------- 歌曲
@@ -236,7 +235,7 @@ public class CacheEvictor {
 
     private void evict(String cacheName, Long id) {
         if (id != null) {
-            afterCommit(() -> cache(cacheName).evict(id));
+            AfterCommit.run(() -> cache(cacheName).evict(id));
         }
     }
 
@@ -246,21 +245,7 @@ public class CacheEvictor {
 
     /** 清空整个区域，底层是分批 SCAN（见 RedisConfig），不会长时间阻塞 Redis */
     private void clear(String cacheName) {
-        afterCommit(() -> cache(cacheName).clear());
-    }
-
-    /** 当前在事务里就等提交后再执行，否则立即执行 */
-    private static void afterCommit(Runnable action) {
-        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
-            action.run();
-            return;
-        }
-        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-            @Override
-            public void afterCommit() {
-                action.run();
-            }
-        });
+        AfterCommit.run(() -> cache(cacheName).clear());
     }
 
     private Cache cache(String cacheName) {

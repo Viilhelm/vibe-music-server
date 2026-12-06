@@ -36,11 +36,13 @@ import org.springframework.cache.annotation.CacheConfig;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * <p>
@@ -237,28 +239,18 @@ public class SongServiceImpl extends ServiceImpl<SongMapper, Song> implements IS
      * @return 结果
      */
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public Result addSong(SongAddDTO songAddDTO) {
         Song song = new Song();
         BeanUtils.copyProperties(songAddDTO, song);
 
-        // 插入歌曲记录
+        // 插入歌曲和它的风格映射是一个整体：任何一步失败都整体回滚，不会留下没有风格的半首歌
         if (songMapper.insert(song) == 0) {
             return Result.error(MessageConstant.ADD + MessageConstant.FAILED);
         }
 
-        // 获取刚插入的歌曲记录
-        Song songInDB = songMapper.selectOne(new QueryWrapper<Song>()
-                .eq("artist_id", songAddDTO.getArtistId())
-                .eq("name", songAddDTO.getSongName())
-                .eq("album", songAddDTO.getAlbum())
-                .orderByDesc("id")
-                .last("LIMIT 1"));
-
-        if (songInDB == null) {
-            return Result.error(MessageConstant.SONG + MessageConstant.NOT_FOUND);
-        }
-
-        Long songId = songInDB.getSongId();
+        // 自增主键由 insert 回填，不再按 歌手+歌名+专辑 反查（多一次查询，并发添加同名歌曲时还可能查到另一条）
+        Long songId = song.getSongId();
 
         // 解析风格字段（多个风格以逗号分隔）
         String styleStr = songAddDTO.getStyle();
@@ -289,6 +281,7 @@ public class SongServiceImpl extends ServiceImpl<SongMapper, Song> implements IS
      * @return 结果
      */
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public Result updateSong(SongUpdateDTO songUpdateDTO) {
         // 查询数据库中是否存在该歌曲
         Song songInDB = songMapper.selectById(songUpdateDTO.getSongId());
@@ -300,7 +293,7 @@ public class SongServiceImpl extends ServiceImpl<SongMapper, Song> implements IS
         CacheEvictor.SongImpact impact = cacheEvictor.songImpact(List.of(songUpdateDTO.getSongId()))
                 .withArtist(songUpdateDTO.getArtistId());
 
-        // 更新歌曲基本信息
+        // 更新基本信息、删旧风格、插新风格在同一个事务里，失败时整体回滚
         Song song = new Song();
         BeanUtils.copyProperties(songUpdateDTO, song);
         if (songMapper.updateById(song) == 0) {
@@ -344,15 +337,17 @@ public class SongServiceImpl extends ServiceImpl<SongMapper, Song> implements IS
     @Override
     public Result updateSongCover(Long songId, String coverUrl) {
         Song song = songMapper.selectById(songId);
-        String cover = song.getCoverUrl();
-        if (cover != null && !cover.isEmpty()) {
-            minioService.deleteFile(cover);
+        if (song == null) {
+            return Result.error(MessageConstant.SONG + MessageConstant.NOT_FOUND);
         }
+        String oldCover = song.getCoverUrl();
 
         song.setCoverUrl(coverUrl);
         if (songMapper.updateById(song) == 0) {
             return Result.error(MessageConstant.UPDATE + MessageConstant.FAILED);
         }
+        // 先改库再删旧文件：库没改成功时旧封面还在用，不能删
+        minioService.deleteFilesAfterCommit(Collections.singletonList(oldCover));
 
         cacheEvictor.songsChanged(cacheEvictor.songImpact(List.of(songId)));
 
@@ -369,15 +364,16 @@ public class SongServiceImpl extends ServiceImpl<SongMapper, Song> implements IS
     @Override
     public Result updateSongAudio(Long songId, String audioUrl, String duration) {
         Song song = songMapper.selectById(songId);
-        String audio = song.getAudioUrl();
-        if (audio != null && !audio.isEmpty()) {
-            minioService.deleteFile(audio);
+        if (song == null) {
+            return Result.error(MessageConstant.SONG + MessageConstant.NOT_FOUND);
         }
+        String oldAudio = song.getAudioUrl();
 
         song.setAudioUrl(audioUrl).setDuration(duration);
         if (songMapper.updateById(song) == 0) {
             return Result.error(MessageConstant.UPDATE + MessageConstant.FAILED);
         }
+        minioService.deleteFilesAfterCommit(Collections.singletonList(oldAudio));
 
         cacheEvictor.songsChanged(cacheEvictor.songImpact(List.of(songId)));
 
@@ -400,19 +396,11 @@ public class SongServiceImpl extends ServiceImpl<SongMapper, Song> implements IS
         // 外键级联删除：删库前先查出这首歌在哪些歌单里、被谁收藏了，删完就查不到了
         CacheEvictor.SongImpact impact = cacheEvictor.songImpact(List.of(songId));
 
-        String cover = song.getCoverUrl();
-        String audio = song.getAudioUrl();
-
-        if (cover != null && !cover.isEmpty()) {
-            minioService.deleteFile(cover);
-        }
-        if (audio != null && !audio.isEmpty()) {
-            minioService.deleteFile(audio);
-        }
-
         if (songMapper.deleteById(songId) == 0) {
             return Result.error(MessageConstant.DELETE + MessageConstant.FAILED);
         }
+        // 记录删掉之后再删文件；MinIO 出问题只会留下孤儿文件，不会让删除失败
+        minioService.deleteFilesAfterCommit(Arrays.asList(song.getCoverUrl(), song.getAudioUrl()));
 
         cacheEvictor.songsChanged(impact);
 
@@ -430,29 +418,19 @@ public class SongServiceImpl extends ServiceImpl<SongMapper, Song> implements IS
         // 外键级联删除：删库前先查出这些歌在哪些歌单里、被谁收藏了，删完就查不到了
         CacheEvictor.SongImpact impact = cacheEvictor.songImpact(songIds);
 
-        // 1. 查询歌曲信息，获取歌曲封面 URL 列表
+        // 1. 删库前查出封面和音频地址
         List<Song> songs = songMapper.selectByIds(songIds);
-        List<String> coverUrlList = songs.stream()
-                .map(Song::getCoverUrl)
-                .filter(coverUrl -> coverUrl != null && !coverUrl.isEmpty())
-                .toList();
-        List<String> audioUrlList = songs.stream()
-                .map(Song::getAudioUrl)
-                .filter(audioUrl -> audioUrl != null && !audioUrl.isEmpty())
+        List<String> fileUrls = songs.stream()
+                .flatMap(song -> Stream.of(song.getCoverUrl(), song.getAudioUrl()))
                 .toList();
 
-        // 2. 先删除 MinIO 里的歌曲封面和音频文件
-        for (String coverUrl : coverUrlList) {
-            minioService.deleteFile(coverUrl);
-        }
-        for (String audioUrl : audioUrlList) {
-            minioService.deleteFile(audioUrl);
-        }
-
-        // 3. 删除数据库中的歌曲信息
+        // 2. 删除数据库中的歌曲信息
         if (songMapper.deleteByIds(songIds) == 0) {
             return Result.error(MessageConstant.DELETE + MessageConstant.FAILED);
         }
+
+        // 3. 删库成功后再删 MinIO 里的文件
+        minioService.deleteFilesAfterCommit(fileUrls);
 
         cacheEvictor.songsChanged(impact);
 

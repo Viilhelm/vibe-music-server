@@ -21,6 +21,7 @@ import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
 
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -94,15 +95,17 @@ public class BannerServiceImpl extends ServiceImpl<BannerMapper, Banner> impleme
     @CacheEvict(cacheNames = "bannerCache", allEntries = true)
     public Result updateBanner(Long bannerId, String bannerUrl) {
         Banner banner = bannerMapper.selectById(bannerId);
-        String oldBannerUrl = banner.getBannerUrl();
-        if (oldBannerUrl != null && !oldBannerUrl.isEmpty()) {
-            minioService.deleteFile(oldBannerUrl);
+        if (banner == null) {
+            return Result.error(MessageConstant.DATA_NOT_FOUND);
         }
+        String oldBannerUrl = banner.getBannerUrl();
 
         banner.setBannerUrl(bannerUrl);
         if (bannerMapper.updateById(banner) == 0) {
             return Result.error(MessageConstant.UPDATE + MessageConstant.FAILED);
         }
+        // 先改库再删旧图：库没改成功时旧图还在用，不能删
+        minioService.deleteFilesAfterCommit(Collections.singletonList(oldBannerUrl));
 
         return Result.success(MessageConstant.UPDATE + MessageConstant.SUCCESS);
     }
@@ -151,14 +154,10 @@ public class BannerServiceImpl extends ServiceImpl<BannerMapper, Banner> impleme
         if (banner == null) {
             return Result.error(MessageConstant.DATA_NOT_FOUND);
         }
-        String bannerUrl = banner.getBannerUrl();
-        if (bannerUrl != null && !bannerUrl.isEmpty()) {
-            minioService.deleteFile(bannerUrl);
-        }
-
         if (bannerMapper.deleteById(bannerId) == 0) {
             return Result.error(MessageConstant.DELETE + MessageConstant.FAILED);
         }
+        minioService.deleteFilesAfterCommit(Collections.singletonList(banner.getBannerUrl()));
         return Result.success(MessageConstant.DELETE + MessageConstant.SUCCESS);
     }
 
@@ -172,15 +171,12 @@ public class BannerServiceImpl extends ServiceImpl<BannerMapper, Banner> impleme
     @CacheEvict(cacheNames = "bannerCache", allEntries = true)
     public Result deleteBanners(List<Long> bannerIds) {
         List<Banner> banners = bannerMapper.selectByIds(bannerIds);
-        List<String> bannerUrlList = banners.stream()
-                .map(Banner::getBannerUrl)
-                .filter(url -> url != null && !url.isEmpty())
-                .toList();
-        bannerUrlList.forEach(url -> minioService.deleteFile(url));
+        List<String> bannerUrlList = banners.stream().map(Banner::getBannerUrl).toList();
 
         if (bannerMapper.deleteByIds(bannerIds) == 0) {
             return Result.error(MessageConstant.DELETE + MessageConstant.FAILED);
         }
+        minioService.deleteFilesAfterCommit(bannerUrlList);
         return Result.success(MessageConstant.DELETE + MessageConstant.SUCCESS);
     }
 

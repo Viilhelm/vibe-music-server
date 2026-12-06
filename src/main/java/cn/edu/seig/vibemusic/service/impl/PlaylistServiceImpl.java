@@ -31,6 +31,7 @@ import org.springframework.cache.annotation.CacheConfig;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -300,15 +301,17 @@ public class PlaylistServiceImpl extends ServiceImpl<PlaylistMapper, Playlist> i
     @Override
     public Result updatePlaylistCover(Long playlistId, String coverUrl) {
         Playlist playlist = playlistMapper.selectById(playlistId);
-        String cover = playlist.getCoverUrl();
-        if (cover != null && !cover.isEmpty()) {
-            minioService.deleteFile(cover);
+        if (playlist == null) {
+            return Result.error(MessageConstant.PLAYLIST + MessageConstant.NOT_FOUND);
         }
+        String oldCover = playlist.getCoverUrl();
 
         playlist.setCoverUrl(coverUrl);
         if (playlistMapper.updateById(playlist) == 0) {
             return Result.error(MessageConstant.UPDATE + MessageConstant.FAILED);
         }
+        // 先改库再删旧封面：库没改成功时旧封面还在用，不能删
+        minioService.deleteFilesAfterCommit(Collections.singletonList(oldCover));
 
         cacheEvictor.playlistsChanged(cacheEvictor.playlistImpact(List.of(playlistId)));
 
@@ -330,17 +333,14 @@ public class PlaylistServiceImpl extends ServiceImpl<PlaylistMapper, Playlist> i
         }
         // 外键级联删除：删库前先查出收藏了这个歌单的用户
         CacheEvictor.PlaylistImpact impact = cacheEvictor.playlistImpact(List.of(playlistId));
-        String coverUrl = playlist.getCoverUrl();
 
-        // 2. 先删除 MinIO 里的封面文件
-        if (coverUrl != null && !coverUrl.isEmpty()) {
-            minioService.deleteFile(coverUrl);
-        }
-
-        // 3. 删除数据库中的歌单信息
+        // 2. 删除数据库中的歌单信息
         if (playlistMapper.deleteById(playlistId) == 0) {
             return Result.error(MessageConstant.DELETE + MessageConstant.FAILED);
         }
+
+        // 3. 记录删掉之后再删封面文件；MinIO 出问题只会留下孤儿文件，不会让删除失败
+        minioService.deleteFilesAfterCommit(Collections.singletonList(playlist.getCoverUrl()));
 
         cacheEvictor.playlistsChanged(impact);
 
@@ -358,21 +358,17 @@ public class PlaylistServiceImpl extends ServiceImpl<PlaylistMapper, Playlist> i
         // 外键级联删除：删库前先查出收藏了这些歌单的用户
         CacheEvictor.PlaylistImpact impact = cacheEvictor.playlistImpact(playlistIds);
 
+        // 1. 删库前查出封面地址
         List<Playlist> playlists = playlistMapper.selectBatchIds(playlistIds);
-        List<String> coverUrlList = playlists.stream()
-                .map(Playlist::getCoverUrl)
-                .filter(coverUrl -> coverUrl != null && !coverUrl.isEmpty())
-                .toList();
+        List<String> coverUrlList = playlists.stream().map(Playlist::getCoverUrl).toList();
 
-        // 2. 先删除 MinIO 里的封面文件
-        for (String coverUrl : coverUrlList) {
-            minioService.deleteFile(coverUrl);
-        }
-
-        // 3. 删除数据库中的歌单信息
+        // 2. 删除数据库中的歌单信息
         if (playlistMapper.deleteBatchIds(playlistIds) == 0) {
             return Result.error(MessageConstant.DELETE + MessageConstant.FAILED);
         }
+
+        // 3. 删库成功后再删 MinIO 里的封面文件
+        minioService.deleteFilesAfterCommit(coverUrlList);
 
         cacheEvictor.playlistsChanged(impact);
 

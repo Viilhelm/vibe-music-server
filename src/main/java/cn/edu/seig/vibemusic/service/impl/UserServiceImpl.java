@@ -32,6 +32,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.DigestUtils;
 
 import java.time.LocalDateTime;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -233,15 +234,17 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
         Long userId = TypeConversionUtil.toLong(userIdObj);
 
         User user = userMapper.selectById(userId);
-        String userAvatar = user.getUserAvatar();
-        if (userAvatar != null && !userAvatar.isEmpty()) {
-            minioService.deleteFile(userAvatar);
+        if (user == null) {
+            return Result.error(MessageConstant.USER + MessageConstant.NOT_EXIST);
         }
+        String oldAvatar = user.getUserAvatar();
 
         if (userMapper.update(new User().setUserAvatar(avatarUrl).setUpdateTime(LocalDateTime.now()),
                 new QueryWrapper<User>().eq("id", userId)) == 0) {
             return Result.error(MessageConstant.UPDATE + MessageConstant.FAILED);
         }
+        // 先改库再删旧头像：库没改成功时旧头像还在用，不能删
+        minioService.deleteFilesAfterCommit(Collections.singletonList(oldAvatar));
         // 评论里显示评论者的用户名和头像
         cacheEvictor.commentAuthorsChanged(cacheEvictor.commentsByUsers(List.of(userId)));
         return Result.success(MessageConstant.UPDATE + MessageConstant.SUCCESS);
@@ -346,12 +349,6 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
             return Result.error(MessageConstant.USER + MessageConstant.NOT_EXIST);
         }
 
-        // 删除头像
-        String userAvatar = user.getUserAvatar();
-        if (userAvatar != null && !userAvatar.isEmpty()) {
-            minioService.deleteFile(userAvatar);
-        }
-
         // 评论随用户级联删除，删库前先查出他评论过的歌曲和歌单
         CacheEvictor.CommentImpact commented = cacheEvictor.commentsByUsers(List.of(userId));
 
@@ -359,6 +356,8 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
         if (userMapper.deleteById(userId) == 0) {
             return Result.error(MessageConstant.DELETE + MessageConstant.FAILED);
         }
+        // 账号删掉之后再删头像；MinIO 出问题只会留下孤儿文件，不会让注销失败
+        minioService.deleteFilesAfterCommit(Collections.singletonList(user.getUserAvatar()));
         cacheEvictor.commentAuthorsChanged(commented);
         return Result.success(MessageConstant.DELETE + MessageConstant.SUCCESS);
     }

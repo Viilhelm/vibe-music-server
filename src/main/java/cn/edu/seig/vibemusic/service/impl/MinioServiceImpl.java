@@ -2,16 +2,22 @@ package cn.edu.seig.vibemusic.service.impl;
 
 import cn.edu.seig.vibemusic.constant.MessageConstant;
 import cn.edu.seig.vibemusic.service.MinioService;
+import cn.edu.seig.vibemusic.util.AfterCommit;
 import io.minio.MinioClient;
 import io.minio.PutObjectArgs;
 import io.minio.RemoveObjectArgs;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.InputStream;
+import java.util.Collection;
+import java.util.List;
 import java.util.UUID;
 
+@Slf4j
 @Service
 public class MinioServiceImpl implements MinioService {
 
@@ -82,6 +88,22 @@ public class MinioServiceImpl implements MinioService {
 
         } catch (Exception e) {
             throw new RuntimeException("文件删除失败: " + e.getMessage());
+        }
+    }
+
+    @Override
+    public void deleteFilesAfterCommit(Collection<String> fileUrls) {
+        List<String> urls = fileUrls.stream().filter(StringUtils::hasText).distinct().toList();
+        if (!urls.isEmpty()) {
+            AfterCommit.run(() -> urls.forEach(this::deleteQuietly));
+        }
+    }
+
+    private void deleteQuietly(String fileUrl) {
+        try {
+            deleteFile(fileUrl);
+        } catch (RuntimeException e) {
+            log.warn("MinIO 文件删除失败，留下孤儿文件 {}: {}", fileUrl, e.getMessage());
         }
     }
 }

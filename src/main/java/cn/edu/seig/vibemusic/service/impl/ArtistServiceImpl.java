@@ -29,6 +29,7 @@ import org.springframework.cache.annotation.CacheConfig;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 
@@ -289,15 +290,17 @@ public class ArtistServiceImpl extends ServiceImpl<ArtistMapper, Artist> impleme
     @Override
     public Result updateArtistAvatar(Long artistId, String avatar) {
         Artist artist = artistMapper.selectById(artistId);
-        String avatarUrl = artist.getAvatar();
-        if (avatarUrl != null && !avatarUrl.isEmpty()) {
-            minioService.deleteFile(avatarUrl);
+        if (artist == null) {
+            return Result.error(MessageConstant.ARTIST + MessageConstant.NOT_FOUND);
         }
+        String oldAvatar = artist.getAvatar();
 
         artist.setAvatar(avatar);
         if (artistMapper.updateById(artist) == 0) {
             return Result.error(MessageConstant.UPDATE + MessageConstant.FAILED);
         }
+        // 先改库再删旧头像：库没改成功时旧头像还在用，不能删
+        minioService.deleteFilesAfterCommit(Collections.singletonList(oldAvatar));
 
         cacheEvictor.artistsChanged(List.of(artistId));
 
@@ -320,17 +323,14 @@ public class ArtistServiceImpl extends ServiceImpl<ArtistMapper, Artist> impleme
 
         // 外键级联删除：删除歌手会连带删除他的歌曲。删库前先查出受影响的歌曲、歌单和收藏用户
         CacheEvictor.SongImpact impact = cacheEvictor.songImpactOfArtists(List.of(artistId));
-        String avatarUrl = artist.getAvatar();
 
-        // 2. 先删除 MinIO 里的头像文件
-        if (avatarUrl != null && !avatarUrl.isEmpty()) {
-            minioService.deleteFile(avatarUrl);
-        }
-
-        // 3. 删除数据库中的歌手信息
+        // 2. 删除数据库中的歌手信息
         if (artistMapper.deleteById(artistId) == 0) {
             return Result.error(MessageConstant.DELETE + MessageConstant.FAILED);
         }
+
+        // 3. 记录删掉之后再删头像文件；MinIO 出问题只会留下孤儿文件，不会让删除失败
+        minioService.deleteFilesAfterCommit(Collections.singletonList(artist.getAvatar()));
 
         cacheEvictor.artistsChanged(List.of(artistId));
         cacheEvictor.songsChanged(impact);
@@ -351,20 +351,15 @@ public class ArtistServiceImpl extends ServiceImpl<ArtistMapper, Artist> impleme
 
         // 1. 查询歌手信息，获取头像 URL 列表
         List<Artist> artists = artistMapper.selectByIds(artistIds);
-        List<String> avatarUrlList = artists.stream()
-                .map(Artist::getAvatar)
-                .filter(avatarUrl -> avatarUrl != null && !avatarUrl.isEmpty())
-                .toList();
+        List<String> avatarUrlList = artists.stream().map(Artist::getAvatar).toList();
 
-        // 2. 先删除 MinIO 里的头像文件
-        for (String avatarUrl : avatarUrlList) {
-            minioService.deleteFile(avatarUrl);
-        }
-
-        // 3. 删除数据库中的歌手信息
+        // 2. 删除数据库中的歌手信息
         if (artistMapper.deleteByIds(artistIds) == 0) {
             return Result.error(MessageConstant.DELETE + MessageConstant.FAILED);
         }
+
+        // 3. 删库成功后再删 MinIO 里的头像文件
+        minioService.deleteFilesAfterCommit(avatarUrlList);
 
         cacheEvictor.artistsChanged(artistIds);
         cacheEvictor.songsChanged(impact);
