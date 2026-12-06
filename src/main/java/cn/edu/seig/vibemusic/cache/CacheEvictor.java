@@ -13,6 +13,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.cache.Cache;
 import org.springframework.cache.CacheManager;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.Collection;
 import java.util.HashSet;
@@ -35,7 +37,8 @@ import static cn.edu.seig.vibemusic.cache.UserFavoriteListCache.ListType.SONGS;
  *       只有管理端的增删改会触发，频率很低；</li>
  *   <li>收藏列表只清相关用户的。</li>
  * </ol>
- * 用法：先写数据库，成功后再调用这里删缓存。
+ * 用法：先写数据库，成功后再调用这里删缓存。在事务里调用时，删除会推迟到事务提交之后执行：
+ * 提交前删的话，并发的读请求可能读到旧数据并重新写回缓存，而且事务回滚时缓存也白删了。
  * 删除操作要在删库<b>之前</b>先用 {@code xxxImpact()} 收集受影响的 ID：
  * 外键都是级联删除，删完就查不到"这首歌在哪些歌单里、被谁收藏了"。
  * <p>
@@ -134,11 +137,11 @@ public class CacheEvictor {
     // ---------------------------------------------------------------- 收藏
 
     public void favoriteSongsChanged(Long userId) {
-        userFavoriteListCache.evict(SONGS, userId);
+        afterCommit(() -> userFavoriteListCache.evict(SONGS, userId));
     }
 
     public void favoritePlaylistsChanged(Long userId) {
-        userFavoriteListCache.evict(PLAYLISTS, userId);
+        afterCommit(() -> userFavoriteListCache.evict(PLAYLISTS, userId));
     }
 
     // ---------------------------------------------------------------- 歌曲
@@ -233,7 +236,7 @@ public class CacheEvictor {
 
     private void evict(String cacheName, Long id) {
         if (id != null) {
-            cache(cacheName).evict(id);
+            afterCommit(() -> cache(cacheName).evict(id));
         }
     }
 
@@ -243,7 +246,21 @@ public class CacheEvictor {
 
     /** 清空整个区域，底层是分批 SCAN（见 RedisConfig），不会长时间阻塞 Redis */
     private void clear(String cacheName) {
-        cache(cacheName).clear();
+        afterCommit(() -> cache(cacheName).clear());
+    }
+
+    /** 当前在事务里就等提交后再执行，否则立即执行 */
+    private static void afterCommit(Runnable action) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            action.run();
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                action.run();
+            }
+        });
     }
 
     private Cache cache(String cacheName) {

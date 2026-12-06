@@ -32,4 +32,30 @@
         ORDER BY c.id
     </select>
 
+    <select id="selectByIdForUpdate" resultType="cn.edu.seig.vibemusic.model.entity.Comment">
+        SELECT id          AS commentId,
+               user_id     AS userId,
+               song_id     AS songId,
+               playlist_id AS playlistId,
+               type        AS type,
+               like_count  AS likeCount
+        FROM tb_comment
+        WHERE id = #{commentId}
+        FOR UPDATE
+    </select>
+
+    <!-- 在数据库里加减，而不是在 Java 里读出来加 1 再写回：后者在并发时会互相覆盖 -->
+    <update id="incrementLikeCount">
+        UPDATE tb_comment
+        SET like_count = IFNULL(like_count, 0) + 1
+        WHERE id = #{commentId}
+    </update>
+
+    <update id="decrementLikeCount">
+        UPDATE tb_comment
+        SET like_count = like_count - 1
+        WHERE id = #{commentId}
+          AND like_count > 0
+    </update>
+
 </mapper>

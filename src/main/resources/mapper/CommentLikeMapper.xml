@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.edu.seig.vibemusic.mapper.CommentLikeMapper">
+
+    <!-- 唯一索引 (user_id, comment_id) 冲突时忽略，影响行数为 0 -->
+    <insert id="insertIgnore">
+        INSERT IGNORE INTO tb_comment_like (user_id, comment_id, create_time)
+        VALUES (#{userId}, #{commentId}, NOW())
+    </insert>
+
+    <delete id="deleteLike">
+        DELETE FROM tb_comment_like
+        WHERE user_id = #{userId}
+          AND comment_id = #{commentId}
+    </delete>
+
+</mapper>

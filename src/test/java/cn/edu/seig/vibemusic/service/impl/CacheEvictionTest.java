@@ -6,6 +6,7 @@ import cn.edu.seig.vibemusic.cache.InMemoryUserFavoriteListCache;
 import cn.edu.seig.vibemusic.cache.MusicCatalogCache;
 import cn.edu.seig.vibemusic.constant.JwtClaimsConstant;
 import cn.edu.seig.vibemusic.mapper.ArtistMapper;
+import cn.edu.seig.vibemusic.mapper.CommentLikeMapper;
 import cn.edu.seig.vibemusic.mapper.CommentMapper;
 import cn.edu.seig.vibemusic.mapper.GenreMapper;
 import cn.edu.seig.vibemusic.mapper.PlaylistBindingMapper;
@@ -55,6 +56,9 @@ import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.test.context.junit.jupiter.SpringJUnitConfig;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionSynchronizationUtils;
 
 import java.util.List;
 import java.util.Map;
@@ -117,6 +121,8 @@ class CacheEvictionTest {
     @MockBean
     private CommentMapper commentMapper;
     @MockBean
+    private CommentLikeMapper commentLikeMapper;
+    @MockBean
     private UserMapper userMapper;
     @MockBean
     private EmailService emailService;
@@ -145,6 +151,8 @@ class CacheEvictionTest {
     private CacheManager cacheManager;
     @Autowired
     private InMemoryUserFavoriteListCache favoriteListCache;
+    @Autowired
+    private CacheEvictor cacheEvictor;
 
     /** CacheEvictor 用 LambdaQueryWrapper 查关联数据，需要 MyBatis-Plus 的实体元数据（正常由 Spring Boot 启动时初始化） */
     @BeforeAll
@@ -188,8 +196,9 @@ class CacheEvictionTest {
 
     @Test
     void likingAComment_onlyEvictsThatSongsComments() {
-        when(commentMapper.selectById(100L)).thenReturn(new Comment().setCommentId(100L).setSongId(SONG).setLikeCount(0L));
-        when(commentMapper.updateById(any(Comment.class))).thenReturn(1);
+        ThreadLocalUtil.set(Map.<String, Object>of(JwtClaimsConstant.USER_ID, ALICE));
+        when(commentMapper.selectByIdForUpdate(100L)).thenReturn(new Comment().setCommentId(100L).setSongId(SONG).setLikeCount(0L));
+        when(commentLikeMapper.insertIgnore(ALICE, 100L)).thenReturn(1);
 
         commentService.likeComment(100L);
 
@@ -201,6 +210,31 @@ class CacheEvictionTest {
         assertThat(cached(CacheNames.PLAYLIST_DETAIL, PLAYLIST)).isTrue();
         assertThat(cached(CacheNames.PLAYLIST_COMMENTS, PLAYLIST)).isTrue();
         assertThat(cached(CacheNames.PLAYLIST_LIST, "1-20-null-null")).isTrue();
+    }
+
+    @Test
+    void insideATransaction_evictionWaitsForCommit_andIsSkippedOnRollback() {
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            cacheEvictor.songCommentsChanged(SONG);
+            // 提交前缓存还在：这时删掉的话，并发读请求可能把还没提交的旧数据重新写回缓存
+            assertThat(cached(CacheNames.SONG_COMMENTS, SONG)).isTrue();
+            TransactionSynchronizationUtils.triggerAfterCommit();
+            assertThat(cached(CacheNames.SONG_COMMENTS, SONG)).isFalse();
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            cacheEvictor.songCommentsChanged(OTHER_SONG);
+            TransactionSynchronizationUtils.invokeAfterCompletion(
+                    TransactionSynchronizationManager.getSynchronizations(), TransactionSynchronization.STATUS_ROLLED_BACK);
+            // 事务回滚，数据没变，缓存不用删
+            assertThat(cached(CacheNames.SONG_COMMENTS, OTHER_SONG)).isTrue();
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
     }
 
     @Test

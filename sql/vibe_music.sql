@@ -417,6 +417,22 @@ INSERT INTO `tb_comment` VALUES (191, 118, 359, NULL, 'The Chainsmokers联手Pho
 INSERT INTO `tb_comment` VALUES (192, 127, 359, NULL, '就是莫名好喜欢\"From Chicago to the coast.\"这一句啊，从芝加哥到西海岸的尽头，想想就觉得很美好', '2025-04-18 20:37:51', 0, 9025);
 
 -- ----------------------------
+-- Table structure for tb_comment_like
+-- ----------------------------
+DROP TABLE IF EXISTS `tb_comment_like`;
+CREATE TABLE `tb_comment_like`  (
+  `id` bigint(0) NOT NULL AUTO_INCREMENT COMMENT '点赞记录 id',
+  `user_id` bigint(0) NOT NULL COMMENT '用户 id',
+  `comment_id` bigint(0) NOT NULL COMMENT '评论 id',
+  `create_time` datetime(0) NOT NULL COMMENT '点赞时间',
+  PRIMARY KEY (`id`) USING BTREE,
+  UNIQUE INDEX `uk_comment_like_user_comment`(`user_id`, `comment_id`) USING BTREE,
+  INDEX `fk_comment_like_comment_id`(`comment_id`) USING BTREE,
+  CONSTRAINT `fk_comment_like_comment_id` FOREIGN KEY (`comment_id`) REFERENCES `tb_comment` (`id`) ON DELETE CASCADE ON UPDATE CASCADE,
+  CONSTRAINT `fk_comment_like_user_id` FOREIGN KEY (`user_id`) REFERENCES `tb_user` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE = InnoDB AUTO_INCREMENT = 1 CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci COMMENT = '评论点赞记录' ROW_FORMAT = Dynamic;
+
+-- ----------------------------
 -- Table structure for tb_feedback
 -- ----------------------------
 DROP TABLE IF EXISTS `tb_feedback`;

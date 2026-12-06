@@ -3,6 +3,7 @@ package cn.edu.seig.vibemusic.service.impl;
 import cn.edu.seig.vibemusic.cache.CacheEvictor;
 import cn.edu.seig.vibemusic.constant.JwtClaimsConstant;
 import cn.edu.seig.vibemusic.constant.MessageConstant;
+import cn.edu.seig.vibemusic.mapper.CommentLikeMapper;
 import cn.edu.seig.vibemusic.mapper.CommentMapper;
 import cn.edu.seig.vibemusic.model.dto.CommentPlaylistDTO;
 import cn.edu.seig.vibemusic.model.dto.CommentSongDTO;
@@ -14,6 +15,7 @@ import cn.edu.seig.vibemusic.util.TypeConversionUtil;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.Map;
@@ -32,6 +34,8 @@ public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> impl
 
     @Autowired
     private CommentMapper commentMapper;
+    @Autowired
+    private CommentLikeMapper commentLikeMapper;
     @Autowired
     private CacheEvictor cacheEvictor;
 
@@ -94,21 +98,22 @@ public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> impl
      * @return Result
      */
     @Override
+    @Transactional
     public Result likeComment(Long commentId) {
-        Comment comment = commentMapper.selectById(commentId);
+        Long userId = ThreadLocalUtil.getUserId();
+        // 先锁住评论这一行，同一条评论的点赞 / 取消点赞排队执行。
+        // 不先锁会死锁：插入点赞记录时，外键检查会给这条评论加共享锁，
+        // 两个并发请求都持有共享锁后，再去更新点赞数时都要等对方释放，形成死锁
+        Comment comment = commentMapper.selectByIdForUpdate(commentId);
         if (comment == null) {
             return Result.error(MessageConstant.NOT_FOUND);
         }
-        if (comment.getLikeCount() == null) {
-            comment.setLikeCount(0L);
-        }
-        comment.setLikeCount(comment.getLikeCount() + 1);
 
-        if (commentMapper.updateById(comment) == 0) {
-            return Result.error(MessageConstant.FAILED);
+        // 一人只能点赞一次：已经点过时不插入，点赞数也不变（重复请求直接返回成功）
+        if (commentLikeMapper.insertIgnore(userId, commentId) == 1) {
+            commentMapper.incrementLikeCount(commentId);
+            cacheEvictor.commentChanged(comment);
         }
-
-        cacheEvictor.commentChanged(comment);
         return Result.success(MessageConstant.SUCCESS);
     }
 
@@ -119,21 +124,20 @@ public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> impl
      * @return Result
      */
     @Override
+    @Transactional
     public Result cancelLikeComment(Long commentId) {
-        Comment comment = commentMapper.selectById(commentId);
+        Long userId = ThreadLocalUtil.getUserId();
+        // 和点赞一样先锁住评论这一行
+        Comment comment = commentMapper.selectByIdForUpdate(commentId);
         if (comment == null) {
             return Result.error(MessageConstant.NOT_FOUND);
         }
-        if (comment.getLikeCount() == null) {
-            comment.setLikeCount(0L);
-        }
-        comment.setLikeCount(comment.getLikeCount() - 1);
 
-        if (commentMapper.updateById(comment) == 0) {
-            return Result.error(MessageConstant.FAILED);
+        // 只有确实点过赞才减，没点过时什么都不做
+        if (commentLikeMapper.deleteLike(userId, commentId) == 1) {
+            commentMapper.decrementLikeCount(commentId);
+            cacheEvictor.commentChanged(comment);
         }
-
-        cacheEvictor.commentChanged(comment);
         return Result.success(MessageConstant.SUCCESS);
     }
 
