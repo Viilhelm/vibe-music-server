@@ -36,6 +36,8 @@ public class FavoriteStatusHelper {
     private StringRedisTemplate stringRedisTemplate;
     @Autowired
     private UserFavoriteMapper userFavoriteMapper;
+    @Autowired
+    private JwtUtil jwtUtil;
 
     /**
      * 解析请求里的登录用户。
@@ -56,7 +58,7 @@ public class FavoriteStatusHelper {
             return null;
         }
         try {
-            Map<String, Object> claims = JwtUtil.parseToken(token);
+            Map<String, Object> claims = jwtUtil.parseToken(token);
             if (!RoleEnum.USER.getRole().equals(claims.get(JwtClaimsConstant.ROLE))) {
                 return null;
             }

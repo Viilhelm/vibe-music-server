@@ -40,13 +40,15 @@ class LoginInterceptorTest {
     private final ValueOperations<String, String> tokens = mock(ValueOperations.class);
     private final RolePermissionManager permissions = mock(RolePermissionManager.class);
     private final LoginInterceptor interceptor = new LoginInterceptor();
+    private final JwtUtil jwtUtil = new JwtUtil("test-secret-that-is-at-least-32-bytes-long");
 
-    private final String adminToken = JwtUtil.generateToken(Map.of(JwtClaimsConstant.ROLE, "ROLE_ADMIN", JwtClaimsConstant.USER_ID, 1));
+    private final String adminToken = jwtUtil.generateToken(Map.of(JwtClaimsConstant.ROLE, "ROLE_ADMIN", JwtClaimsConstant.USER_ID, 1));
 
     @BeforeEach
     void setUp() {
         ReflectionTestUtils.setField(interceptor, "stringRedisTemplate", redis);
         ReflectionTestUtils.setField(interceptor, "rolePermissionManager", permissions);
+        ReflectionTestUtils.setField(interceptor, "jwtUtil", jwtUtil);
         when(redis.opsForValue()).thenReturn(tokens);
     }
 

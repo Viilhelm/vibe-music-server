@@ -34,6 +34,7 @@ import cn.edu.seig.vibemusic.service.IPlaylistService;
 import cn.edu.seig.vibemusic.service.ISongService;
 import cn.edu.seig.vibemusic.service.IUserService;
 import cn.edu.seig.vibemusic.service.MinioService;
+import cn.edu.seig.vibemusic.util.JwtUtil;
 import cn.edu.seig.vibemusic.util.ThreadLocalUtil;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
@@ -101,7 +102,7 @@ class TransactionalWriteTest {
 
     @Configuration
     @EnableTransactionManagement
-    @Import({MusicCatalogCache.class, FavoriteStatusHelper.class, CacheEvictor.class, MinioServiceImpl.class,
+    @Import({MusicCatalogCache.class, FavoriteStatusHelper.class, CacheEvictor.class, MinioServiceImpl.class, JwtUtil.class,
             SongServiceImpl.class, ArtistServiceImpl.class, PlaylistServiceImpl.class, BannerServiceImpl.class,
             UserServiceImpl.class})
     static class Config {

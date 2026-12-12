@@ -71,7 +71,7 @@ class CacheIsolationTest {
 
     @Configuration
     @EnableCaching
-    @Import({MusicCatalogCache.class, FavoriteStatusHelper.class, CacheEvictor.class,
+    @Import({MusicCatalogCache.class, FavoriteStatusHelper.class, CacheEvictor.class, JwtUtil.class,
             SongServiceImpl.class, ArtistServiceImpl.class, UserFavoriteServiceImpl.class})
     static class Config {
         @Bean
@@ -119,6 +119,8 @@ class CacheIsolationTest {
     private CacheManager cacheManager;
     @Autowired
     private InMemoryUserFavoriteListCache favoriteListCache;
+    @Autowired
+    private JwtUtil jwtUtil;
 
     @BeforeEach
     void setUp() {
@@ -232,8 +234,8 @@ class CacheIsolationTest {
         return page.getItems().stream().map(SongVO::getSongId).collect(Collectors.toList());
     }
 
-    private static MockHttpServletRequest loggedIn(long userId) {
-        String token = JwtUtil.generateToken(Map.of(
+    private MockHttpServletRequest loggedIn(long userId) {
+        String token = jwtUtil.generateToken(Map.of(
                 JwtClaimsConstant.ROLE, RoleEnum.USER.getRole(),
                 JwtClaimsConstant.USER_ID, userId));
         MockHttpServletRequest request = new MockHttpServletRequest();

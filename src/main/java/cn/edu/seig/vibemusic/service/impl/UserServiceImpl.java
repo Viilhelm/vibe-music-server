@@ -51,6 +51,8 @@ import java.util.concurrent.TimeUnit;
 public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IUserService {
 
     @Autowired
+    private JwtUtil jwtUtil;
+    @Autowired
     private UserMapper userMapper;
     @Autowired
     private StringRedisTemplate stringRedisTemplate;
@@ -149,7 +151,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
             claims.put(JwtClaimsConstant.USER_ID, user.getUserId());
             claims.put(JwtClaimsConstant.USERNAME, user.getUsername());
             claims.put(JwtClaimsConstant.EMAIL, user.getEmail());
-            String token = JwtUtil.generateToken(claims);
+            String token = jwtUtil.generateToken(claims);
 
             // 将token存入redis
             stringRedisTemplate.opsForValue().set(token, token, 6, TimeUnit.HOURS);

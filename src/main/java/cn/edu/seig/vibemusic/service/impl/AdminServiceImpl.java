@@ -32,6 +32,8 @@ import java.util.concurrent.TimeUnit;
 public class AdminServiceImpl extends ServiceImpl<AdminMapper, Admin> implements IAdminService {
 
     @Autowired
+    private JwtUtil jwtUtil;
+    @Autowired
     private AdminMapper adminMapper;
     @Autowired
     private StringRedisTemplate stringRedisTemplate;
@@ -78,7 +80,7 @@ public class AdminServiceImpl extends ServiceImpl<AdminMapper, Admin> implements
             claims.put(JwtClaimsConstant.ROLE, RoleEnum.ADMIN.getRole());
             claims.put(JwtClaimsConstant.ADMIN_ID, admin.getAdminId());
             claims.put(JwtClaimsConstant.USERNAME, admin.getUsername());
-            String token = JwtUtil.generateToken(claims);
+            String token = jwtUtil.generateToken(claims);
 
             // 将token存入redis
             stringRedisTemplate.opsForValue().set(token, token, 6, TimeUnit.HOURS);

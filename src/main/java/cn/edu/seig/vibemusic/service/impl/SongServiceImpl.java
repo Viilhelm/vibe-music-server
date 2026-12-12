@@ -3,7 +3,6 @@ package cn.edu.seig.vibemusic.service.impl;
 import cn.edu.seig.vibemusic.cache.CacheEvictor;
 import cn.edu.seig.vibemusic.cache.CacheNames;
 import cn.edu.seig.vibemusic.cache.MusicCatalogCache;
-import cn.edu.seig.vibemusic.constant.JwtClaimsConstant;
 import cn.edu.seig.vibemusic.constant.MessageConstant;
 import cn.edu.seig.vibemusic.mapper.GenreMapper;
 import cn.edu.seig.vibemusic.mapper.SongMapper;
@@ -23,8 +22,6 @@ import cn.edu.seig.vibemusic.result.PageResult;
 import cn.edu.seig.vibemusic.result.Result;
 import cn.edu.seig.vibemusic.service.ISongService;
 import cn.edu.seig.vibemusic.service.MinioService;
-import cn.edu.seig.vibemusic.util.JwtUtil;
-import cn.edu.seig.vibemusic.util.TypeConversionUtil;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
@@ -125,24 +122,14 @@ public class SongServiceImpl extends ServiceImpl<SongMapper, Song> implements IS
      */
     @Override
     public Result<List<SongVO>> getRecommendedSongs(HttpServletRequest request) {
-        // 获取请求头中的 token
-        String token = request.getHeader("Authorization");
-        if (token != null && token.startsWith("Bearer ")) {
-            token = token.substring(7);  // 去掉 "Bearer " 前缀
-        }
-
-        Map<String, Object> map = null;
-        if (token != null && !token.isEmpty()) {
-            map = JwtUtil.parseToken(token);
-        }
+        // 公开接口不经过登录拦截器：和其他公开接口一样校验 token（Redis 里有、签名有效、是普通用户），
+        // 否则一律按游客处理。以前直接解析 token：已登出的 token 照样能用，格式不对时整个首页报错
+        Long userId = favoriteStatusHelper.getLoginUserId(request);
 
         // 用户未登录，返回随机歌曲列表
-        if (map == null) {
+        if (userId == null) {
             return Result.success(songMapper.getRandomSongsWithArtist());
         }
-
-        // 获取用户 ID
-        Long userId = TypeConversionUtil.toLong(map.get(JwtClaimsConstant.USER_ID));
 
         // 查询用户收藏的歌曲 ID
         List<Long> favoriteSongIds = userFavoriteMapper.getFavoriteSongIdsByUserId(userId);

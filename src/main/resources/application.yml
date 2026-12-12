@@ -50,6 +50,11 @@ spring:
           timeout: 3000
           writetimeout: 5000
 
+# JWT 签名密钥：通过环境变量 JWT_SECRET 提供，不要写进仓库（仓库公开，知道密钥就能伪造任何人的令牌）。
+# 至少 32 字节，可用 openssl rand -base64 48 生成。不配置时每次启动随机生成（重启后需重新登录），只适合本地开发
+jwt:
+  secret: ${JWT_SECRET:}
+
 # 配置 mybatis-plus
 mybatis-plus:
   type-aliases-package: cn.edu.seig.pojo # 实体类所在的包，允许用实体类类名作为别名

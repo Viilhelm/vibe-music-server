@@ -30,6 +30,8 @@ public class LoginInterceptor implements HandlerInterceptor {
     private StringRedisTemplate stringRedisTemplate;
     @Autowired
     private RolePermissionManager rolePermissionManager;
+    @Autowired
+    private JwtUtil jwtUtil;
 
     public void sendErrorResponse(HttpServletResponse response, int status, String message) throws IOException {
         response.setStatus(status);
@@ -88,7 +90,7 @@ public class LoginInterceptor implements HandlerInterceptor {
 
         Map<String, Object> claims;
         try {
-            claims = JwtUtil.parseToken(token);
+            claims = jwtUtil.parseToken(token);
         } catch (JWTVerificationException e) {
             sendErrorResponse(response, 401, MessageConstant.SESSION_EXPIRED); // 令牌无效或已过期
             return false;
