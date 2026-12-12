@@ -18,6 +18,9 @@ public class WebConfig implements WebMvcConfigurer {
         registry.addInterceptor(loginInterceptor)
                 .addPathPatterns("/**") // 拦截所有请求
                 .excludePathPatterns(
+                        // 出错时 Servlet 容器会把请求转发到 /error 渲染错误信息；
+                        // 这里再做登录和权限校验，会把 500/400 等真实错误都变成 401/403
+                        "/error",
                         "/admin/login", "/admin/logout", "/admin/register",
                         "/user/login", "/user/logout", "/user/register",
                         "/user/sendVerificationCode", "/user/resetUserPassword",

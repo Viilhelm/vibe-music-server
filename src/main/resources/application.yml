@@ -13,6 +13,7 @@ spring:
       database: 1
       host: 127.0.0.1
       port: 6379
+      timeout: 3s # 命令超时。不设置时 Lettuce 默认 60 秒，Redis 宕机时每个请求都会卡住一分钟
       password:
 
   servlet:

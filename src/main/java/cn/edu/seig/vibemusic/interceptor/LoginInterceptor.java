@@ -7,6 +7,7 @@ import cn.edu.seig.vibemusic.constant.MessageConstant;
 import cn.edu.seig.vibemusic.constant.PathConstant;
 import cn.edu.seig.vibemusic.util.JwtUtil;
 import cn.edu.seig.vibemusic.util.ThreadLocalUtil;
+import com.auth0.jwt.exceptions.JWTVerificationException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -76,29 +77,31 @@ public class LoginInterceptor implements HandlerInterceptor {
             return false;
         }
 
+        // 从redis中获取相同的token。Redis 故障是服务端问题，不能当成“会话过期”：
+        // 异常直接抛出，由全局异常处理器返回 500
+        ValueOperations<String, String> operations = stringRedisTemplate.opsForValue();
+        String redisToken = operations.get(token);
+        if (redisToken == null) {
+            sendErrorResponse(response, 401, MessageConstant.SESSION_EXPIRED); // token失效
+            return false;
+        }
+
+        Map<String, Object> claims;
         try {
-            // 从redis中获取相同的token
-            ValueOperations<String, String> operations = stringRedisTemplate.opsForValue();
-            String redisToken = operations.get(token);
-            if (redisToken == null) {
-                // token失效
-                throw new RuntimeException();
-            }
+            claims = JwtUtil.parseToken(token);
+        } catch (JWTVerificationException e) {
+            sendErrorResponse(response, 401, MessageConstant.SESSION_EXPIRED); // 令牌无效或已过期
+            return false;
+        }
+        String role = (String) claims.get(JwtClaimsConstant.ROLE);
+        String requestURI = request.getRequestURI();
 
-            Map<String, Object> claims = JwtUtil.parseToken(token);
-            String role = (String) claims.get(JwtClaimsConstant.ROLE);
-            String requestURI = request.getRequestURI();
-
-            if (rolePermissionManager.hasPermission(role, requestURI)) {
-                // 把业务数据存储到ThreadLocal中
-                ThreadLocalUtil.set(claims);
-                return true;
-            } else {
-                sendErrorResponse(response, 403, MessageConstant.NO_PERMISSION); // 无权限访问
-                return false;
-            }
-        } catch (Exception e) {
-            sendErrorResponse(response, 401, MessageConstant.SESSION_EXPIRED); // 令牌无效
+        if (rolePermissionManager.hasPermission(role, requestURI)) {
+            // 把业务数据存储到ThreadLocal中
+            ThreadLocalUtil.set(claims);
+            return true;
+        } else {
+            sendErrorResponse(response, 403, MessageConstant.NO_PERMISSION); // 无权限访问
             return false;
         }
     }

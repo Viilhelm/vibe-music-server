@@ -39,6 +39,13 @@ public class MessageConstant {
     public static final String FORMAT_ERROR = "格式不正确";
     public static final String WORD_LIMIT_ERROR = "字数超出限制";
     public static final String UNKNOWN_ERROR = "未知错误";
+    public static final String SERVER_ERROR = "服务器内部错误，请稍后再试";
+    public static final String BAD_REQUEST = "请求参数有误";
+    public static final String API_NOT_FOUND = "请求的接口不存在";
+    public static final String METHOD_NOT_ALLOWED = "不支持该请求方法";
+    public static final String UNSUPPORTED_MEDIA_TYPE = "不支持该请求格式";
+    public static final String FILE_TOO_LARGE = "上传文件过大";
+    public static final String REQUEST_FAILED = "请求处理失败";
 
     public static final String ACCOUNT_LOCKED = "账号被锁定";
     public static final String NO_PERMISSION = "您没有权限访问此资源";
