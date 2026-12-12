@@ -6,11 +6,13 @@ import cn.edu.seig.vibemusic.cache.CacheNames;
 import cn.edu.seig.vibemusic.cache.MusicCatalogCache;
 import cn.edu.seig.vibemusic.constant.MessageConstant;
 import cn.edu.seig.vibemusic.mapper.ArtistMapper;
+import cn.edu.seig.vibemusic.mapper.SongMapper;
 import cn.edu.seig.vibemusic.mapper.UserFavoriteMapper;
 import cn.edu.seig.vibemusic.model.dto.ArtistAddDTO;
 import cn.edu.seig.vibemusic.model.dto.ArtistDTO;
 import cn.edu.seig.vibemusic.model.dto.ArtistUpdateDTO;
 import cn.edu.seig.vibemusic.model.entity.Artist;
+import cn.edu.seig.vibemusic.model.entity.Song;
 import cn.edu.seig.vibemusic.model.vo.ArtistDetailVO;
 import cn.edu.seig.vibemusic.model.vo.ArtistNameVO;
 import cn.edu.seig.vibemusic.model.vo.ArtistVO;
@@ -29,6 +31,8 @@ import org.springframework.cache.annotation.CacheConfig;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
 
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
@@ -45,6 +49,8 @@ import java.util.Set;
 @CacheConfig(cacheNames = CacheNames.ARTIST_LIST)
 public class ArtistServiceImpl extends ServiceImpl<ArtistMapper, Artist> implements IArtistService {
 
+    @Autowired
+    private SongMapper songMapper;
     @Autowired
     private ArtistMapper artistMapper;
     @Autowired
@@ -323,14 +329,17 @@ public class ArtistServiceImpl extends ServiceImpl<ArtistMapper, Artist> impleme
 
         // 外键级联删除：删除歌手会连带删除他的歌曲。删库前先查出受影响的歌曲、歌单和收藏用户
         CacheEvictor.SongImpact impact = cacheEvictor.songImpactOfArtists(List.of(artistId));
+        // 歌曲随歌手一起被级联删掉，它们的封面和音频也要一起删，否则全部变成孤儿文件
+        List<String> fileUrls = songFilesOfArtists(List.of(artistId));
+        fileUrls.add(artist.getAvatar());
 
         // 2. 删除数据库中的歌手信息
         if (artistMapper.deleteById(artistId) == 0) {
             return Result.error(MessageConstant.DELETE + MessageConstant.FAILED);
         }
 
-        // 3. 记录删掉之后再删头像文件；MinIO 出问题只会留下孤儿文件，不会让删除失败
-        minioService.deleteFilesAfterCommit(Collections.singletonList(artist.getAvatar()));
+        // 3. 记录删掉之后再删文件；MinIO 出问题只会留下孤儿文件，不会让删除失败
+        minioService.deleteFilesAfterCommit(fileUrls);
 
         cacheEvictor.artistsChanged(List.of(artistId));
         cacheEvictor.songsChanged(impact);
@@ -351,20 +360,34 @@ public class ArtistServiceImpl extends ServiceImpl<ArtistMapper, Artist> impleme
 
         // 1. 查询歌手信息，获取头像 URL 列表
         List<Artist> artists = artistMapper.selectByIds(artistIds);
-        List<String> avatarUrlList = artists.stream().map(Artist::getAvatar).toList();
+        List<String> fileUrls = songFilesOfArtists(artistIds);
+        artists.forEach(artist -> fileUrls.add(artist.getAvatar()));
 
         // 2. 删除数据库中的歌手信息
         if (artistMapper.deleteByIds(artistIds) == 0) {
             return Result.error(MessageConstant.DELETE + MessageConstant.FAILED);
         }
 
-        // 3. 删库成功后再删 MinIO 里的头像文件
-        minioService.deleteFilesAfterCommit(avatarUrlList);
+        // 3. 删库成功后再删 MinIO 里的头像和歌曲文件
+        minioService.deleteFilesAfterCommit(fileUrls);
 
         cacheEvictor.artistsChanged(artistIds);
         cacheEvictor.songsChanged(impact);
 
         return Result.success(MessageConstant.DELETE + MessageConstant.SUCCESS);
+    }
+
+    /** 这些歌手名下所有歌曲的封面和音频地址（只查这两列；两列都是 NULL 的行 MyBatis 会给 null，要跳过） */
+    private List<String> songFilesOfArtists(Collection<Long> artistIds) {
+        List<String> fileUrls = new ArrayList<>();
+        songMapper.selectList(new QueryWrapper<Song>().select("cover_url", "audio_url").in("artist_id", artistIds))
+                .stream()
+                .filter(Objects::nonNull)
+                .forEach(song -> {
+                    fileUrls.add(song.getCoverUrl());
+                    fileUrls.add(song.getAudioUrl());
+                });
+        return fileUrls;
     }
 
 }

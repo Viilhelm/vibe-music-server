@@ -37,6 +37,7 @@ import cn.edu.seig.vibemusic.service.MinioService;
 import cn.edu.seig.vibemusic.util.JwtUtil;
 import cn.edu.seig.vibemusic.util.ThreadLocalUtil;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import io.minio.MinioClient;
 import io.minio.RemoveObjectArgs;
@@ -99,6 +100,7 @@ class TransactionalWriteTest {
 
     private static final String FILES = "http://minio:9000/vibe-music/";
     private static final long ALICE = 1L;
+    private static final long BOB = 2L;
 
     @Configuration
     @EnableTransactionManagement
@@ -332,6 +334,96 @@ class TransactionalWriteTest {
         order.verify(artistMapper).deleteByIds(any());
         order.verify(minioClient).removeObject(any());
         assertThat(removedObjects()).containsExactly("artists/7.jpg", "artists/8.jpg");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void deleteArtist_alsoRemovesTheFilesOfTheSongsDeletedWithIt() throws Exception {
+        // 外键级联：歌手删掉，他的歌也没了；以前歌曲的封面和音频会一直留在 MinIO 里
+        when(artistMapper.selectById(7L)).thenReturn(new Artist().setArtistId(7L).setAvatar(FILES + "artists/7.jpg"));
+        when(artistMapper.deleteById(7L)).thenReturn(1);
+        // 封面和音频都是 NULL 的歌，MyBatis 只查这两列时返回的是 null
+        when(songMapper.selectList(any(QueryWrapper.class))).thenReturn(Arrays.asList(
+                song(1L, "songCovers/a.jpg", "songs/a.mp3"), null, song(2L, null, "songs/b.mp3")));
+
+        assertThat(artistService.deleteArtist(7L).getCode()).isZero();
+
+        InOrder order = inOrder(songMapper, artistMapper, minioClient);
+        ArgumentCaptor<QueryWrapper> songQuery = ArgumentCaptor.forClass(QueryWrapper.class);
+        order.verify(songMapper).selectList(songQuery.capture());
+        order.verify(artistMapper).deleteById(7L);
+        order.verify(minioClient, times(4)).removeObject(any());
+        assertThat(songQuery.getValue().getSqlSelect()).isEqualTo("cover_url,audio_url");  // 只查地址，不查歌词
+        assertThat(removedObjects()).containsExactlyInAnyOrder("songCovers/a.jpg", "songs/a.mp3", "songs/b.mp3", "artists/7.jpg");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void deleteArtists_alsoRemovesTheFilesOfTheirSongs() throws Exception {
+        when(artistMapper.selectByIds(any())).thenReturn(List.of(
+                new Artist().setArtistId(7L).setAvatar(FILES + "artists/7.jpg"), new Artist().setArtistId(8L).setAvatar(null)));
+        when(artistMapper.deleteByIds(any())).thenReturn(2);
+        when(songMapper.selectList(any(QueryWrapper.class))).thenReturn(List.of(
+                song(1L, "songCovers/a.jpg", "songs/a.mp3"), song(3L, "songCovers/c.jpg", "songs/c.mp3")));
+
+        artistService.deleteArtists(List.of(7L, 8L));
+
+        InOrder order = inOrder(artistMapper, minioClient);
+        order.verify(artistMapper).deleteByIds(any());
+        order.verify(minioClient, times(5)).removeObject(any());
+        assertThat(removedObjects()).containsExactlyInAnyOrder(
+                "songCovers/a.jpg", "songs/a.mp3", "songCovers/c.jpg", "songs/c.mp3", "artists/7.jpg");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void deleteArtist_keepsAllFilesWhenTheDeleteFails() {
+        when(artistMapper.selectById(7L)).thenReturn(new Artist().setArtistId(7L).setAvatar(FILES + "artists/7.jpg"));
+        when(artistMapper.deleteById(7L)).thenReturn(0);
+        when(songMapper.selectList(any(QueryWrapper.class))).thenReturn(List.of(song(1L, "songCovers/a.jpg", "songs/a.mp3")));
+
+        assertThat(artistService.deleteArtist(7L).getCode()).isEqualTo(1);
+        verifyNoInteractions(minioClient);
+    }
+
+    @Test
+    void adminDeleteUser_removesTheAvatarAfterTheRow() throws Exception {
+        // 以前管理员删用户不删头像（用户自己注销会删）
+        when(userMapper.selectById(BOB)).thenReturn(new User().setUserId(BOB).setUserAvatar(FILES + "users/bob.jpg"));
+        when(userMapper.deleteById(BOB)).thenReturn(1);
+
+        assertThat(userService.deleteUser(BOB).getCode()).isZero();
+
+        InOrder order = inOrder(userMapper, minioClient);
+        order.verify(userMapper).deleteById(BOB);
+        order.verify(minioClient).removeObject(any());
+        assertThat(removedObjects()).containsExactly("users/bob.jpg");
+    }
+
+    @Test
+    void adminDeleteUsers_removesEveryAvatarAfterTheRows() throws Exception {
+        when(userMapper.selectByIds(any())).thenReturn(List.of(
+                new User().setUserId(BOB).setUserAvatar(FILES + "users/bob.jpg"), new User().setUserId(ALICE).setUserAvatar(null)));
+        when(userMapper.deleteByIds(any())).thenReturn(2);
+
+        assertThat(userService.deleteUsers(List.of(BOB, ALICE)).getCode()).isZero();
+
+        InOrder order = inOrder(userMapper, minioClient);
+        order.verify(userMapper).deleteByIds(any());
+        order.verify(minioClient).removeObject(any());
+        assertThat(removedObjects()).containsExactly("users/bob.jpg");
+    }
+
+    @Test
+    void adminDeleteUser_keepsTheAvatarWhenTheUserIsMissingOrTheDeleteFails() {
+        when(userMapper.selectById(BOB)).thenReturn(new User().setUserId(BOB).setUserAvatar(FILES + "users/bob.jpg"));
+        when(userMapper.deleteById(BOB)).thenReturn(0);
+        when(userMapper.deleteByIds(any())).thenReturn(0);
+
+        assertThat(userService.deleteUser(BOB).getCode()).isEqualTo(1);
+        assertThat(userService.deleteUser(404L).getCode()).isEqualTo(1);
+        assertThat(userService.deleteUsers(List.of(BOB)).getCode()).isEqualTo(1);
+        verifyNoInteractions(minioClient);
     }
 
     @Test

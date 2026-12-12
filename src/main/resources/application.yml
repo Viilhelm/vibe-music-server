@@ -87,3 +87,11 @@ minio:
   accessKey: YOUR_MINIO_ACCESS_KEY # 修改你的 MinIO Access Key
   secretKey: YOUR_MINIO_SECRET_KEY # 修改你的 MinIO Secret Key
   bucket: vibe-music-data # 确认 Bucket 名称与你创建的一致
+
+# 孤儿文件清理：定期删除 MinIO 里没有任何数据引用的文件（只看程序上传文件用的几个目录）
+# 管理员也可以手动调用 POST /admin/cleanupOrphanFiles?dryRun=true 先看报告
+orphan-cleanup:
+  enabled: true
+  cron: "0 30 3 * * *"     # 每天凌晨 3:30
+  min-age: 24h             # 比这更新的文件不动：可能刚上传、数据库还没写
+  max-delete-ratio: 0.5    # 超过一半的文件都像孤儿时放弃清理，多半是配置或数据出了问题

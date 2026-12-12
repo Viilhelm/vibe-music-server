@@ -74,21 +74,53 @@ public class MinioServiceImpl implements MinioService {
      */
     @Override
     public void deleteFile(String fileUrl) {
+        String objectName = objectNameOf(fileUrl);
+        if (objectName == null) {
+            log.warn("不是本存储桶的文件，跳过删除：{}", fileUrl);
+            return;
+        }
         try {
-            // 解析 URL，获取文件路径
-            String filePath = fileUrl.replace(endpoint + "/" + bucketName + "/", "");
-
-            // 删除文件
             minioClient.removeObject(
                     RemoveObjectArgs.builder()
                             .bucket(bucketName)
-                            .object(filePath)
+                            .object(objectName)
                             .build()
             );
 
         } catch (Exception e) {
             throw new RuntimeException("文件删除失败: " + e.getMessage());
         }
+    }
+
+    /**
+     * 不依赖 URL 里主机的写法：库里存的是上传当时的地址（初始数据是 http://localhost:9000/...），
+     * 而 endpoint 配置可能换成 IP 或域名。以前用 endpoint 前缀去替换，对不上时把整个 URL 当成对象名去删，
+     * MinIO 删除不存在的对象不会报错，结果文件一个都没删掉，也没有任何提示。
+     */
+    @Override
+    public String objectNameOf(String fileUrl) {
+        if (!StringUtils.hasText(fileUrl)) {
+            return null;
+        }
+        // 与当前配置完全一致（endpoint 可以带路径前缀，例如放在反向代理后面）
+        String configuredPrefix = endpoint + "/" + bucketName + "/";
+        if (fileUrl.startsWith(configuredPrefix)) {
+            return emptyToNull(fileUrl.substring(configuredPrefix.length()));
+        }
+        // 否则忽略主机，在路径里找 /{bucket}/，后面的部分就是对象名
+        int schemeEnd = fileUrl.indexOf("://");
+        int pathStart = fileUrl.indexOf('/', schemeEnd < 0 ? 0 : schemeEnd + 3);
+        if (pathStart < 0) {
+            return null;
+        }
+        String path = fileUrl.substring(pathStart);
+        String bucketSegment = "/" + bucketName + "/";
+        int at = path.indexOf(bucketSegment);
+        return at < 0 ? null : emptyToNull(path.substring(at + bucketSegment.length()));
+    }
+
+    private static String emptyToNull(String value) {
+        return value.isEmpty() ? null : value;
     }
 
     @Override

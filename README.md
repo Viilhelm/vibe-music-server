@@ -85,6 +85,7 @@
     - **Redis 配置**: 修改 `spring.data.redis` 下的 `host`, `port`, `password` (如果需要) 以匹配你的 Redis 环境。
     - **MinIO 配置**: 修改 `minio` 下的 `endpoint`, `accessKey`, `secretKey`, `bucket` 以匹配你的 MinIO 环境。
     - **JWT 签名密钥**: 通过环境变量 `JWT_SECRET` 提供，**不要写进 `application.yml`**（知道密钥就能伪造任何用户的登录令牌）。至少 32 字节，可用 `openssl rand -base64 48` 生成。不配置时每次启动随机生成一个，重启后所有用户需要重新登录，只适合本地开发。
+    - **孤儿文件清理**: 每天凌晨 3:30 删除 MinIO 里没有任何数据引用的文件，只看程序上传用的 `songCovers/`、`songs/`、`artists/`、`playlists/`、`banners/`、`users/` 目录。24 小时内的新文件不动，超过一半文件看起来没人引用时整次放弃（多半是配置出错）。参数在 `orphan-cleanup` 下；管理员可调用 `POST /admin/cleanupOrphanFiles?dryRun=true` 先看报告，确认后再传 `dryRun=false`。
     - **邮件服务配置 (可选)**: 如果需要邮件功能（如验证码），修改 `spring.mail` 下的 `host`, `username`, `password`。 **注意：请勿将生产环境的敏感密码直接提交到代码库。** 建议使用环境变量或配置中心管理。
 
     ```yaml

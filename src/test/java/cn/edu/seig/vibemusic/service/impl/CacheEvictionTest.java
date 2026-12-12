@@ -38,6 +38,7 @@ import cn.edu.seig.vibemusic.service.MinioService;
 import cn.edu.seig.vibemusic.util.JwtUtil;
 import cn.edu.seig.vibemusic.util.ThreadLocalUtil;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.AfterEach;
@@ -277,6 +278,7 @@ class CacheEvictionTest {
 
     @Test
     void deletingAUser_findsTheirCommentsBeforeTheCascadeDelete() {
+        when(userMapper.selectById(ALICE)).thenReturn(new User().setUserId(ALICE));
         when(userMapper.deleteById(anyLong())).thenReturn(1);
 
         userService.deleteUser(ALICE);
@@ -357,7 +359,7 @@ class CacheEvictionTest {
 
         // 外键级联删除：删完歌手，他的歌、歌单里的这些歌、收藏记录都没了，必须先查
         InOrder order = inOrder(songMapper, playlistBindingMapper, userFavoriteMapper, artistMapper);
-        order.verify(songMapper, atLeastOnce()).selectList(any());
+        order.verify(songMapper, atLeastOnce()).selectList(any(LambdaQueryWrapper.class));
         order.verify(playlistBindingMapper).selectList(any());
         order.verify(userFavoriteMapper).selectList(any());
         order.verify(artistMapper).deleteById(anyLong());

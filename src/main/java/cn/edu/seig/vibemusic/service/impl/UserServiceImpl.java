@@ -546,9 +546,12 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
     public Result deleteUser(Long userId) {
         // 评论随用户级联删除，删库前先查出他评论过的歌曲和歌单
         CacheEvictor.CommentImpact commented = cacheEvictor.commentsByUsers(List.of(userId));
-        if (userMapper.deleteById(userId) == 0) {
+        User user = userMapper.selectById(userId);
+        if (user == null || userMapper.deleteById(userId) == 0) {
             return Result.error(MessageConstant.DELETE + MessageConstant.FAILED);
         }
+        // 用户删掉之后再删他的头像，以前这里漏了，头像文件会一直留在 MinIO 里
+        minioService.deleteFilesAfterCommit(Collections.singletonList(user.getUserAvatar()));
         cacheEvictor.commentAuthorsChanged(commented);
         return Result.success(MessageConstant.DELETE + MessageConstant.SUCCESS);
     }
@@ -564,9 +567,11 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
     public Result deleteUsers(List<Long> userIds) {
         // 评论随用户级联删除，删库前先查出他评论过的歌曲和歌单
         CacheEvictor.CommentImpact commented = cacheEvictor.commentsByUsers(userIds);
+        List<String> avatars = userMapper.selectByIds(userIds).stream().map(User::getUserAvatar).toList();
         if (userMapper.deleteByIds(userIds) == 0) {
             return Result.error(MessageConstant.DELETE + MessageConstant.FAILED);
         }
+        minioService.deleteFilesAfterCommit(avatars);
         cacheEvictor.commentAuthorsChanged(commented);
         return Result.success(MessageConstant.DELETE + MessageConstant.SUCCESS);
     }

@@ -1,6 +1,8 @@
 package cn.edu.seig.vibemusic.controller;
 
 
+import cn.edu.seig.vibemusic.job.OrphanCleanupReport;
+import cn.edu.seig.vibemusic.job.OrphanFileCleaner;
 import cn.edu.seig.vibemusic.model.dto.*;
 import cn.edu.seig.vibemusic.model.entity.Artist;
 import cn.edu.seig.vibemusic.model.entity.Playlist;
@@ -44,6 +46,8 @@ public class AdminController {
     private IPlaylistService playlistService;
     @Autowired
     private MinioService minioService;
+    @Autowired
+    private OrphanFileCleaner orphanFileCleaner;
 
     /**
      * 注册管理员
@@ -448,6 +452,19 @@ public class AdminController {
     @DeleteMapping("/deletePlaylists")
     public Result deletePlaylists(@RequestBody List<Long> playlistIds) {
         return playlistService.deletePlaylists(playlistIds);
+    }
+
+    /**********************************************************************************************/
+
+    /**
+     * 清理 MinIO 里没有被任何数据引用的孤儿文件。默认只找不删，确认报告没问题后再传 dryRun=false
+     *
+     * @param dryRun 只找不删
+     * @return 清理报告
+     */
+    @PostMapping("/cleanupOrphanFiles")
+    public Result<OrphanCleanupReport> cleanupOrphanFiles(@RequestParam(defaultValue = "true") boolean dryRun) {
+        return Result.success(orphanFileCleaner.cleanup(dryRun));
     }
 
 }
